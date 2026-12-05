@@ -1,5 +1,13 @@
 /* Layout generator: randomized depth-first search for closed, non-overlapping
- * loops that fit the table using only the pieces in the inventory.
+ * layouts that fit the table using only the pieces in the inventory.
+ *
+ * Two kinds of search alternate between restarts:
+ *  - loops: a simple counter-clockwise loop (total turn 360°);
+ *  - figure-8s: the first piece is the first pass through a crossover. The search
+ *    wanders until a short "tail" can bring the track to the start of the second
+ *    pass, crosses, then wanders again until a tail closes the loop.
+ * A precomputed table of short tails (indexed by heading, turn and displacement)
+ * lets every node check cheaply whether it can reach its target.
  * Runs in short time slices so the page stays responsive. */
 (function (root) {
   'use strict';
@@ -7,9 +15,10 @@
 
   const STEP = 1;            // sample spacing (inches) for collision/bbox checks
   const CELL = 3;            // spatial hash cell size
-  const POS_TOL = 0.3;       // loop-closure position tolerance (inches)
+  const POS_TOL = 0.3;       // closure position tolerance (inches)
   const ARC_GAP = 6;         // ignore collisions between points this close along the track
   const NODES_PER_RESTART = 4000;
+  const TAIL_LEN = 4, Q = 0.25;
 
   function shuffle(a) {
     for (let i = a.length - 1; i > 0; i--) {
@@ -20,8 +29,8 @@
   }
 
   // Shape key: merges runs of straights (by total length) and runs of same-radius,
-  // same-direction curves (by total angle), then takes the minimal rotation over
-  // the sequence and its reverse, so equivalent loops collapse to one result.
+  // same-direction curves (by total angle), then takes the minimal rotation over the
+  // sequence, its reverse and their mirror images, so equivalent layouts collapse.
   function shapeKey(seq, defs) {
     const toks = [];
     for (const m of seq) {
@@ -29,16 +38,18 @@
       const last = toks[toks.length - 1];
       if (d.kind === 'straight') {
         if (last && last.k === 'S') last.v += d.length; else toks.push({ k: 'S', v: d.length });
+      } else if (d.kind === 'crossover') {
+        toks.push({ k: 'X', v: d.crossAngle });
       } else if (last && last.k === 'C' && last.r === d.radius && last.dir === m.dir) {
         last.v += d.angle;
       } else toks.push({ k: 'C', r: d.radius, dir: m.dir, v: d.angle });
     }
-    // Merge wrap-around run.
     if (toks.length > 1) {
       const a = toks[0], b = toks[toks.length - 1];
-      if (a.k === b.k && (a.k === 'S' || (a.r === b.r && a.dir === b.dir))) { a.v += b.v; toks.pop(); }
+      if (a.k === b.k && (a.k === 'S' || (a.k === 'C' && a.r === b.r && a.dir === b.dir))) { a.v += b.v; toks.pop(); }
     }
-    const str = toks.map(t => t.k === 'S' ? `S${t.v}` : `C${t.r}${t.dir > 0 ? 'L' : 'R'}${t.v}`);
+    const str = mirror => toks.map(t =>
+      t.k === 'C' ? `C${t.r}${(t.dir > 0) !== mirror ? 'L' : 'R'}${t.v}` : `${t.k}${t.v}`);
     const rotMin = arr => {
       let best = null;
       for (let i = 0; i < arr.length; i++) {
@@ -47,8 +58,9 @@
       }
       return best || '';
     };
-    const fwd = rotMin(str), rev = rotMin(str.slice().reverse());
-    return fwd < rev ? fwd : rev;
+    const cands = [];
+    for (const m of [false, true]) { const s = str(m); cands.push(rotMin(s), rotMin(s.slice().reverse())); }
+    return cands.sort()[0];
   }
 
   function generate(opts, cb) {
@@ -59,23 +71,24 @@
     const defs = opts.inventory.filter(d => d.owned > 0);
     const half = G.TRACK.width / 2;
     const W = table.w - 2 * half, H = table.h - 2 * half;
+    const fail = msg => { setTimeout(() => cb.done({ results: [], error: msg }), 0); return { cancel() {} }; };
 
-    const termIdx = opts.requireTerminal ? defs.findIndex(d => d.terminal) : -1;
-    if (opts.requireTerminal && termIdx < 0) {
-      setTimeout(() => cb.done({ results: [], error: 'No terminal track piece in the inventory.' }), 0);
-      return { cancel() {} };
-    }
-    if (W <= 0 || H <= 0 || !defs.length) {
-      setTimeout(() => cb.done({ results: [], error: 'Nothing to search: check table size and inventory.' }), 0);
-      return { cancel() {} };
-    }
+    const termIdx = defs.findIndex(d => d.terminal);
+    if (opts.requireTerminal && termIdx < 0) return fail('No terminal track piece in the inventory.');
+    if (W <= 0 || H <= 0 || !defs.length) return fail('Nothing to search: check table size and inventory.');
 
+    // Moves used while wandering: straights and curves (crossovers are placed explicitly).
     const moves = [];
     defs.forEach((d, i) => {
+      if (d.kind === 'crossover') return;
       moves.push({ i, dir: 1 });
       if (d.kind === 'curve') moves.push({ i, dir: -1 });
     });
-    const chords = defs.map(G.chord);
+    if (!moves.length) return fail('The inventory needs straights or curves.');
+    const xDefs = opts.allowCrossovers ? defs.map((d, i) => i).filter(i => defs[i].kind === 'crossover') : [];
+    const isX = defs.map(d => d.kind === 'crossover');
+
+    const chords = defs.map((d, i) => (isX[i] ? 0 : G.chord(d)));
     const angles = defs.map(d => (d.kind === 'curve' ? d.angle : 0));
     const lengths = defs.map(G.pieceLength);
     const byChord = defs.map((_, i) => i).sort((a, b) => chords[b] - chords[a]);
@@ -114,13 +127,21 @@
     const px = new Float64Array(D), py = new Float64Array(D), ph = new Float64Array(D);
     const turn = new Float64Array(D), sLen = new Float64Array(D), sc = new Int32Array(D);
     const bMinX = new Float64Array(D), bMaxX = new Float64Array(D), bMinY = new Float64Array(D), bMaxY = new Float64Array(D);
+    const phase = new Int8Array(D), consumed = new Uint8Array(D);
     const orders = new Array(D), idx = new Int32Array(D), seq = new Array(D);
     const cap2 = D * 64;
-    const sx = new Float64Array(cap2), sy = new Float64Array(cap2), ss = new Float64Array(cap2);
+    const sx = new Float64Array(cap2), sy = new Float64Array(cap2), ss = new Float64Array(cap2), sOwn = new Int32Array(cap2);
     let grid = new Map();
     let depth = -1;
 
-    const cellKey = (cx, cy) => cx * 73856093 ^ cy * 19349663;
+    // Current search mode: 'loop' or 'x' (figure-8); for 'x', the targets of phase 0
+    // (start poses of the crossover's second pass).
+    let mode = 'loop', xIdx = -1, bTargets = [];
+    const LOOP_TARGET = [{ x: 0, y: 0, turns: [360] }];
+    const X_CLOSE_TARGET = [{ x: 0, y: 0, turns: [0, 360, -360] }];
+    const targetsAt = d => (mode === 'loop' ? LOOP_TARGET : phase[d] ? X_CLOSE_TARGET : bTargets);
+
+    const cellKey = (cx, cy) => (cx * 73856093) ^ (cy * 19349663);
     function gridAdd(j) {
       const k = cellKey(Math.floor(sx[j] / CELL), Math.floor(sy[j] / CELL));
       let a = grid.get(k);
@@ -133,31 +154,25 @@
     const t0 = performance.now();
     const minD2 = (G.TRACK.width - 0.1) ** 2;
 
-    function restart() {
-      for (let i = 0; i < counts.length; i++) counts[i] = defs[i].owned;
-      grid = new Map();
-      px[0] = py[0] = ph[0] = turn[0] = sLen[0] = 0; sc[0] = 1;
-      sx[0] = 0; sy[0] = 0; ss[0] = 0; gridAdd(0);
-      bMinX[0] = bMaxX[0] = bMinY[0] = bMaxY[0] = 0;
-      orders[0] = termIdx >= 0 ? [moves.findIndex(m => m.i === termIdx)] : shuffle(moves.map((_, k) => k));
-      idx[0] = 0; depth = 0; restartNodes = 0; restarts++;
-    }
-
     function record(d, lastMove, total) {
       const s = seq.slice(0, d).concat([lastMove]);
+      if (opts.requireTerminal && !s.some(m => m.i === termIdx)) return;
       const key = shapeKey(s, defs);
       if (found.has(key) || found.size >= maxKeep) return;
       found.set(key, {
         pieces: s.map(m => ({ defId: defs[m.i].id, dir: m.dir })),
         length: total,
         count: s.length,
+        crossovers: s.filter(m => isX[m.i]).length / 2,
       });
     }
 
     // Try to place move `mv` at depth d (state for depth d must be current).
-    // Returns 0 = rejected, 1 = closes the loop, 2 = committed into depth d+1.
-    function place(d, mv) {
-      if (counts[mv.i] <= 0) return 0;
+    // `partner` is the depth of the crossover pass this move crosses (or -1); such a
+    // pass uses no extra inventory and may overlap its partner.
+    // Returns 0 = rejected, 1 = closes the layout, 2 = committed into depth d+1.
+    function place(d, mv, partner) {
+      if (partner < 0 && counts[mv.i] <= 0) return 0;
       const r = rel(mv.i, mv.dir, ph[d]);
       const x0 = px[d], y0 = py[d];
       const nx = x0 + r.ex, ny = y0 + r.ey, nt = turn[d] + r.dh;
@@ -171,21 +186,29 @@
       }
       if (maxX - minX > W || maxY - minY > H) return 0;
 
-      const dist = Math.hypot(nx, ny);
-      const closes = Math.abs(nt - 360) < 0.5 && dist < POS_TOL;
+      // Closing (only toward the start pose, in the final phase).
+      const targets = targetsAt(d);
+      const final = mode === 'loop' || phase[d] === 1;
+      const dist0 = Math.hypot(nx, ny);
+      const closes = final && dist0 < POS_TOL && targets[0].turns.some(t => Math.abs(nt - t) < 0.5);
+
       if (!closes) {
-        // Must still be able to turn back to +360 degrees and reach the start.
-        counts[mv.i]--;
+        // Must still be able to reach a target pose with a matching total turn.
+        if (partner < 0) counts[mv.i]--;
         const slots = maxPieces - d - 1;
-        const ok = Math.abs(360 - nt) <= cap(byAngle, angles, slots) + 0.5 &&
-                   dist <= cap(byChord, chords, slots) + POS_TOL;
-        counts[mv.i]++;
+        const tc = cap(byAngle, angles, slots) + 0.5, rc = cap(byChord, chords, slots) + POS_TOL;
+        if (partner < 0) counts[mv.i]++;
+        let ok = false;
+        for (const tg of targets) {
+          if (Math.hypot(nx - tg.x, ny - tg.y) > rc) continue;
+          if (tg.turns.some(t => Math.abs(t - nt) <= tc)) { ok = true; break; }
+        }
         if (!ok) return 0;
       }
 
       // Collision check of the new piece's samples against the track laid so far.
       const base = sc[d], s0 = sLen[d], segLen = lengths[mv.i];
-      const nearStart = dist < ARC_GAP;
+      const nearStart = dist0 < ARC_GAP;
       for (let k = 1; k <= r.n; k++) {
         const qx = x0 + r.xs[k], qy = y0 + r.ys[k], qs = s0 + (segLen * k) / r.n;
         const cx = Math.floor(qx / CELL), cy = Math.floor(qy / CELL);
@@ -195,6 +218,7 @@
           for (let m = 0; m < a.length; m++) {
             const j = a[m];
             if (j >= base) continue;
+            if (sOwn[j] === partner) continue;
             if (qs - ss[j] < ARC_GAP) continue;
             const dx = qx - sx[j], dy = qy - sy[j];
             if (dx * dx + dy * dy >= minD2) continue;
@@ -207,25 +231,25 @@
       if (closes) return 1;
       if (d + 1 >= maxPieces) return 0;
 
-      counts[mv.i]--;
+      if (partner < 0) counts[mv.i]--;
+      consumed[d] = partner < 0 ? 1 : 0;
       seq[d] = mv;
       const d1 = d + 1;
       let w = base;
       for (let k = 1; k <= r.n; k++) {
-        sx[w] = x0 + r.xs[k]; sy[w] = y0 + r.ys[k]; ss[w] = s0 + (segLen * k) / r.n;
+        sx[w] = x0 + r.xs[k]; sy[w] = y0 + r.ys[k]; ss[w] = s0 + (segLen * k) / r.n; sOwn[w] = d;
         gridAdd(w); w++;
       }
       sc[d1] = w; sLen[d1] = s0 + segLen;
       px[d1] = nx; py[d1] = ny; ph[d1] = ph[d] + r.dh; turn[d1] = nt;
       bMinX[d1] = minX; bMaxX[d1] = maxX; bMinY[d1] = minY; bMaxY[d1] = maxY;
+      phase[d1] = phase[d];
       return 2;
     }
 
     // Closing tails: every sequence of up to TAIL_LEN moves, indexed by start heading,
-    // total turn and displacement, so each node can look up ways to close the loop.
-    const TAIL_LEN = 4, Q = 0.25;
+    // total turn and displacement.
     const tailTables = new Map();
-    const tailKey = (t, dx, dy) => Math.round(t * 10) + '|' + Math.round(dx / Q) + '|' + Math.round(dy / Q);
     function tailTable(h) {
       const hk = Math.round(h * 100);
       let tbl = tailTables.get(hk);
@@ -234,7 +258,7 @@
       const path = [];
       (function rec(x, y, hh, t) {
         if (path.length) {
-          const k = tailKey(t, x, y);
+          const k = Math.round(t * 10) + '|' + Math.round(x / Q) + '|' + Math.round(y / Q);
           let a = tbl.get(k);
           if (!a) tbl.set(k, (a = []));
           if (a.length < 8) a.push(path.slice());
@@ -251,29 +275,94 @@
       return tbl;
     }
 
-    function tryTails(d) {
+    // Candidate tails from depth d to the target pose (tx, ty) with total turn `tt`.
+    function* tailsTo(d, tx, ty, tt) {
       const tbl = tailTable(ph[d]);
-      const need = 360 - turn[d];
-      const tx = -px[d], ty = -py[d];
-      const kt = Math.round(need * 10), kx = Math.round(tx / Q), ky = Math.round(ty / Q);
+      const kt = Math.round((tt - turn[d]) * 10);
+      const kx = Math.round((tx - px[d]) / Q), ky = Math.round((ty - py[d]) / Q);
       for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
         const list = tbl.get(kt + '|' + (kx + ox) + '|' + (ky + oy));
-        if (!list) continue;
-        for (const tail of list) {
-          if (d + tail.length > maxPieces) continue;
-          let dd = d, ok = false;
-          const used = [];
+        if (list) for (const tail of list) if (d + tail.length <= maxPieces) yield tail;
+      }
+    }
+
+    function undoCounts(from, to) {
+      for (let k = from; k < to; k++) if (consumed[k]) counts[seq[k].i]++;
+    }
+
+    // Try tails that close the layout from depth d (final phase).
+    function tryClosingTails(d) {
+      for (const tt of targetsAt(d)[0].turns) {
+        for (const tail of tailsTo(d, 0, 0, tt)) {
+          let dd = d;
           for (let k = 0; k < tail.length; k++) {
             const mv = moves[tail[k]];
-            const st = place(dd, mv);
-            if (st === 1 && k === tail.length - 1) { record(dd, mv, sLen[dd] + lengths[mv.i]); ok = true; break; }
+            const st = place(dd, mv, -1);
+            if (st === 1 && k === tail.length - 1) { record(dd, mv, sLen[dd] + lengths[mv.i]); break; }
             if (st !== 2) break;
-            used.push(mv.i); dd++;
+            dd++;
           }
-          for (const i of used) counts[i]++;
-          if (ok && found.size >= maxKeep) return;
+          undoCounts(d, dd);
+          if (found.size >= maxKeep) return;
         }
       }
+    }
+
+    // Figure-8 phase 0: try tails from depth d to the start of the crossover's second
+    // pass. On success the tail and the pass are committed onto the search stack and
+    // the search continues in phase 1 from there.
+    function tryCrossing(d) {
+      for (const tg of bTargets) {
+        for (const tt of tg.turns) {
+          for (const tail of tailsTo(d, tg.x, tg.y, tt)) {
+            let dd = d, ok = true;
+            for (let k = 0; k < tail.length && ok; k++) {
+              if (place(dd, moves[tail[k]], -1) === 2) dd++; else ok = false;
+            }
+            if (ok && (Math.hypot(px[dd] - tg.x, py[dd] - tg.y) > POS_TOL || Math.abs(turn[dd] - tt) > 0.5)) ok = false;
+            if (ok) {
+              phase[dd] = 1;
+              ok = place(dd, { i: xIdx, dir: 1 }, 0) === 2;
+            }
+            if (!ok) { undoCounts(d, dd); continue; }
+            for (let k = d; k <= dd; k++) { orders[k] = []; idx[k] = 0; }
+            depth = dd + 1;
+            tryClosingTails(depth);
+            orders[depth] = shuffle(moves.map((_, k) => k)); idx[depth] = 0;
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function restart() {
+      for (let i = 0; i < counts.length; i++) counts[i] = defs[i].owned;
+      grid = new Map();
+      px[0] = py[0] = ph[0] = turn[0] = sLen[0] = 0; sc[0] = 1;
+      sx[0] = 0; sy[0] = 0; ss[0] = 0; sOwn[0] = -1; gridAdd(0);
+      bMinX[0] = bMaxX[0] = bMinY[0] = bMaxY[0] = 0;
+      phase[0] = 0;
+      restartNodes = 0; restarts++;
+      mode = xDefs.length && restarts % 2 === 0 ? 'x' : 'loop';
+      if (mode === 'loop') {
+        orders[0] = opts.requireTerminal ? [moves.findIndex(m => m.i === termIdx)] : shuffle(moves.map((_, k) => k));
+        idx[0] = 0; depth = 0;
+        return;
+      }
+      // Figure-8: first pass through the crossover, heading +x from the origin.
+      xIdx = xDefs[(Math.random() * xDefs.length) | 0];
+      const xd = defs[xIdx], L = xd.length, a = xd.crossAngle;
+      const hs = [...new Set([a, -a, 180 - a, a - 180].map(G.normDeg))];
+      bTargets = hs.map(hb => ({
+        x: L / 2 - (L / 2) * Math.cos(hb * G.DEG),
+        y: -(L / 2) * Math.sin(hb * G.DEG),
+        turns: [hb - 360, hb, hb + 360],
+      }));
+      orders[0] = []; idx[0] = 0; depth = 0;
+      if (place(0, { i: xIdx, dir: 1 }, -1) !== 2) { depth = -1; return; }
+      depth = 1;
+      orders[1] = shuffle(moves.map((_, k) => k)); idx[1] = 0;
     }
 
     // One search node. Returns false when the search space for this restart is exhausted.
@@ -282,16 +371,18 @@
       const order = orders[depth];
       if (idx[depth] >= order.length) {
         depth--;
-        if (depth >= 0) counts[seq[depth].i]++;
+        if (depth >= 0 && consumed[depth]) counts[seq[depth].i]++;
         return true;
       }
       const mv = moves[order[idx[depth]++]];
       nodes++; restartNodes++;
-      const st = place(depth, mv);
+      const st = place(depth, mv, -1);
       if (st === 1) record(depth, mv, sLen[depth] + lengths[mv.i]);
       if (st !== 2) return true;
       depth++;
-      tryTails(depth);
+      if (mode === 'x' && phase[depth] === 0) {
+        if (tryCrossing(depth)) return true;
+      } else tryClosingTails(depth);
       orders[depth] = shuffle(moves.map((_, k) => k)); idx[depth] = 0;
       return true;
     }
@@ -308,8 +399,8 @@
       outer: while (performance.now() < end) {
         for (let k = 0; k < 2000; k++) {
           if (!stepOnce()) {
-            // A restart with a fixed first piece that exhausts the tree has seen everything.
-            if (restarts === 1) { exhausted = true; break outer; }
+            // A loop-only search whose first restart exhausts its tree has seen everything.
+            if (restarts === 1 && !xDefs.length) { exhausted = true; break outer; }
             restart();
           } else if (restartNodes >= NODES_PER_RESTART) restart();
         }

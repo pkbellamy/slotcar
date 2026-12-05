@@ -61,3 +61,35 @@ details summary { cursor: pointer; color: #b8c0c8; margin: 6px 0; }
 .result:hover { border-color: #3b7de6; }
 .result canvas { position: static; width: 100%; height: auto; background: #15171a; border-radius: 2px; cursor: pointer; }
 .result .meta { font-size: 11px; color: #b8c0c8; padding: 2px 2px 0; }
+
+h2.sub { margin-top: 12px; }
+input[type=text] { background: #15171a; color: #e6e6e6; border: 1px solid #3a3e45; border-radius: 4px; padding: 3px 6px; font: inherit; flex: 1; min-width: 0; }
+#saves { display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; }
+.save { display: flex; align-items: center; gap: 6px; padding: 3px 6px; background: #262a30; border-radius: 4px; }
+.save .nm { flex: 1; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.save .nm:hover { color: #6fa8ff; }
+.save .when { color: #8b939c; font-size: 11px; }
+.save button { padding: 1px 6px; }
+.file-row { margin-top: 4px; }
+#selection .height { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+#selection .height input { width: 56px; }
+.result .tag { color: #ffc35c; }
+#printView { display: none; }
+
+@media print {
+  @page { margin: 12mm; }
+  body { background: #fff; color: #111; display: block; height: auto; }
+  header, main { display: none !important; }
+  #printView { display: block; font: 11pt/1.35 system-ui, sans-serif; }
+  #printView h1 { font-size: 16pt; margin: 0 0 2pt; }
+  #printView .meta { color: #555; margin-bottom: 8pt; }
+  #printView img { width: 100%; border: 1px solid #ccc; }
+  #printView .cols { display: flex; gap: 16pt; margin-top: 8pt; break-inside: avoid; }
+  #printView .cols > div { flex: 1; }
+  #printView h2 { font-size: 11pt; color: #111; text-transform: none; letter-spacing: 0; margin: 8pt 0 4pt; }
+  #printView table { border-collapse: collapse; width: 100%; font-size: 10pt; }
+  #printView th, #printView td { border-bottom: 1px solid #ddd; padding: 2pt 4pt; text-align: left; }
+  #printView td.n, #printView th.n { text-align: right; }
+  #printView .buy { font-weight: 700; color: #b00; }
+  #printView ul { margin: 0; padding-left: 14pt; }
+}

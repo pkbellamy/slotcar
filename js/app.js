@@ -3,15 +3,19 @@
   'use strict';
   const G = window.SlotGeom, C = window.SlotCatalog, E = window.SlotEditor;
   const STORE = 'slotcar-designer-v1';
+  const SAVES = 'slotcar-designer-saves';
   const $ = id => document.getElementById(id);
   const clone = o => JSON.parse(JSON.stringify(o));
+  const r2 = v => Math.round(v * 100) / 100;
 
   function defaultState() {
     const table = { w: 72, h: 36 };
     return {
       table,
+      settings: { ...G.DEFAULT_SETTINGS },
       inventory: clone(C.DEFAULT_PIECES),
       layout: { start: { x: table.w / 2 - 12, y: 8, h: 0 }, pieces: [] },
+      name: '',
       selected: -1,
     };
   }
@@ -26,20 +30,25 @@
       this.editor = new E.Editor($('canvas'), this);
       this.bindUI();
       this.renderInventory();
+      this.renderSaves();
       this.refresh();
     },
 
     load() {
       try {
         const s = JSON.parse(localStorage.getItem(STORE));
-        if (s && s.table && Array.isArray(s.inventory) && s.layout) return { ...s, selected: -1 };
+        if (s && s.table && Array.isArray(s.inventory) && s.layout) {
+          // Add piece types introduced since the state was saved (owned 0).
+          for (const d of C.DEFAULT_PIECES) if (!s.inventory.some(x => x.id === d.id)) s.inventory.push({ ...d, owned: 0 });
+          return { settings: { ...G.DEFAULT_SETTINGS }, name: '', ...s, selected: -1 };
+        }
       } catch (e) { /* ignore */ }
       return null;
     },
     save() {
       try {
-        const { table, inventory, layout } = this.state;
-        localStorage.setItem(STORE, JSON.stringify({ table, inventory, layout }));
+        const { table, settings, inventory, layout, name } = this.state;
+        localStorage.setItem(STORE, JSON.stringify({ table, settings, inventory, layout, name }));
       } catch (e) { /* storage unavailable */ }
     },
 
@@ -50,10 +59,8 @@
 
     recompute() {
       const result = G.computeLayout(this.state.layout, this.defsById());
-      const analysis = G.analyze(result, this.state.table);
-      const used = {};
-      for (const p of this.state.layout.pieces) used[p.defId] = (used[p.defId] || 0) + 1;
-      this.computed = { result, analysis, used };
+      const analysis = G.analyze(result, this.state.table, this.state.settings);
+      this.computed = { result, analysis, used: result.used };
     },
 
     // Redraw everything after a state change.
@@ -106,7 +113,11 @@
       this.pushHistory();
       const pieces = this.state.layout.pieces;
       const at = this.state.selected >= 0 ? this.state.selected + 1 : pieces.length;
-      pieces.splice(at, 0, { defId, dir });
+      // A new piece continues at the height of the joint it attaches to.
+      const prev = pieces[at - 1];
+      const item = { defId, dir };
+      if (prev && prev.z) item.z = prev.z;
+      pieces.splice(at, 0, item);
       this.state.selected = at;
       this.commit();
     },
@@ -125,11 +136,75 @@
       p.dir = -p.dir;
       this.commit();
     },
+
+    // ---- Heights ------------------------------------------------------------
+
+    setHeight(i, z) {
+      const p = this.state.layout.pieces[i];
+      if (!p) return;
+      z = Math.max(0, r2(z));
+      if ((p.z || 0) === z) return;
+      this.pushHistory();
+      if (z) p.z = z; else delete p.z;
+      this.commit();
+    },
+
+    // Raise the selected piece to bridge-clearance height and ramp the track on both
+    // sides down to the table at the maximum grade.
+    makeBridge(i) {
+      const pieces = this.state.layout.pieces, n = pieces.length;
+      const placed = this.computed.result.placed;
+      if (!pieces[i] || placed.length !== n) return;
+      const closed = this.computed.result.closed;
+      const H = this.state.settings.clearance, g = (this.state.settings.maxGrade / 100) * 0.98;
+      const len = k => G.pieceLength(placed[k].def);
+      const z = pieces.map(p => p.z || 0);
+      const raise = (j, v) => { z[j] = Math.max(z[j], r2(v)); };
+      const startJoint = i > 0 ? i - 1 : (closed ? n - 1 : -1);
+      raise(i, H);
+      if (startJoint >= 0) raise(startJoint, H);
+      // Walk backwards from the start joint.
+      let j = startJoint, dist = 0;
+      while (j >= 0) {
+        dist += len(j);                     // piece j lies between joints j-1 and j
+        j = j - 1;
+        if (j < 0) { if (!closed) break; j = n - 1; }
+        if (j === i) break;
+        const v = H - g * dist;
+        if (v <= 0.01) break;
+        raise(j, v);
+      }
+      // Walk forwards from the end joint.
+      j = i; dist = 0;
+      for (let k = 0; k < n; k++) {
+        const next = j + 1;
+        if (next >= n) { if (!closed) break; }
+        const pj = next % n;                // piece pj lies between joints j and pj
+        dist += len(pj);
+        if (pj === startJoint || pj === i) break;
+        const v = H - g * dist;
+        if (v <= 0.01) break;
+        raise(pj, v);
+        j = pj;
+      }
+      this.pushHistory();
+      pieces.forEach((p, k) => { if (z[k]) p.z = z[k]; else delete p.z; });
+      this.commit();
+    },
+
+    flatten() {
+      if (!this.state.layout.pieces.some(p => p.z)) return;
+      this.pushHistory();
+      this.state.layout.pieces.forEach(p => delete p.z);
+      this.commit();
+    },
+
+    // ---- Placement ----------------------------------------------------------
+
     setStart(start, live) {
       this.state.layout.start = start;
       if (live) this.refresh(); else this.commit();
     },
-
     layoutCenter() {
       const bb = this.computed.analysis.bbox;
       if (!bb) return null;
@@ -163,7 +238,103 @@
       this.centerOnTable(false);
     },
 
+    // ---- Save / load --------------------------------------------------------
+
+    snapshot() {
+      const { table, settings, inventory, layout, name } = this.state;
+      return clone({ app: 'slotcar-track-designer', version: 1, name, table, settings, inventory, layout });
+    },
+    readSaves() {
+      try { return JSON.parse(localStorage.getItem(SAVES)) || []; } catch (e) { return []; }
+    },
+    writeSaves(list) {
+      try { localStorage.setItem(SAVES, JSON.stringify(list)); return true; } catch (e) { alert('Could not save: browser storage is unavailable or full.'); return false; }
+    },
+    saveNamed() {
+      const name = $('saveName').value.trim();
+      if (!name) { $('saveName').focus(); return; }
+      this.state.name = name;
+      const list = this.readSaves().filter(s => s.name !== name);
+      list.unshift({ ...this.snapshot(), savedAt: Date.now() });
+      if (this.writeSaves(list)) { this.save(); this.renderSaves(); }
+    },
+    // Apply a saved/imported project. Browser saves restore table, settings and layout
+    // and add any missing piece types; files (`full`) also replace the inventory.
+    applyProject(p, full) {
+      if (!p || !p.table || !p.layout || !Array.isArray(p.layout.pieces)) throw new Error('Not a slot car layout file.');
+      this.pushHistory();
+      this.state.table = { w: +p.table.w || 72, h: +p.table.h || 36 };
+      this.state.settings = { ...G.DEFAULT_SETTINGS, ...(p.settings || {}) };
+      if (full && Array.isArray(p.inventory) && p.inventory.length) {
+        this.state.inventory = clone(p.inventory);
+      } else if (Array.isArray(p.inventory)) {
+        for (const d of p.inventory) {
+          if (!this.state.inventory.some(x => x.id === d.id)) this.state.inventory.push({ ...clone(d), owned: 0 });
+        }
+      }
+      const known = new Set(this.state.inventory.map(d => d.id));
+      const missing = p.layout.pieces.filter(x => !known.has(x.defId)).length;
+      this.state.layout = clone(p.layout);
+      this.state.name = p.name || '';
+      this.state.selected = -1;
+      this.colorize();
+      this.syncInputs();
+      this.renderInventory();
+      this.commit();
+      this.editor.fit();
+      if (missing) alert(`${missing} piece(s) refer to track types not in the inventory and were skipped.`);
+    },
+    loadNamed(name) {
+      const s = this.readSaves().find(x => x.name === name);
+      if (s) this.applyProject(s, false);
+    },
+    deleteNamed(name) {
+      if (!confirm(`Delete saved layout "${name}"?`)) return;
+      this.writeSaves(this.readSaves().filter(s => s.name !== name));
+      this.renderSaves();
+    },
+    renderSaves() {
+      const box = $('saves');
+      box.innerHTML = '';
+      const list = this.readSaves();
+      if (!list.length) { box.innerHTML = '<p class="hint">No saved layouts yet.</p>'; return; }
+      for (const s of list) {
+        const row = document.createElement('div');
+        row.className = 'save';
+        row.innerHTML = '<span class="nm" title="Load"></span><span class="when"></span><button title="Delete">✕</button>';
+        row.querySelector('.nm').textContent = s.name;
+        row.querySelector('.when').textContent = s.savedAt ? new Date(s.savedAt).toLocaleDateString() : '';
+        row.querySelector('.nm').onclick = () => this.loadNamed(s.name);
+        row.querySelector('button').onclick = () => this.deleteNamed(s.name);
+        box.appendChild(row);
+      }
+    },
+    exportFile() {
+      const data = JSON.stringify(this.snapshot(), null, 2);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+      a.download = (this.state.name || 'slotcar-layout').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') + '.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    },
+    importFile(file) {
+      const rd = new FileReader();
+      rd.onload = () => {
+        try { this.applyProject(JSON.parse(rd.result), true); }
+        catch (e) { alert('Could not import: ' + e.message); }
+      };
+      rd.readAsText(file);
+    },
+
     // ---- Panels -------------------------------------------------------------
+
+    syncInputs() {
+      const t = this.state.table, st = this.state.settings;
+      $('tableW').value = t.w; $('tableH').value = t.h;
+      $('tableFt').textContent = `${E.fmtFt(t.w)} × ${E.fmtFt(t.h)}`;
+      $('maxGrade').value = st.maxGrade; $('clearance').value = st.clearance;
+      $('saveName').value = this.state.name || '';
+    },
 
     renderInventory() {
       const box = $('inventory');
@@ -172,12 +343,12 @@
         const row = document.createElement('div');
         row.className = 'inv';
         row.dataset.id = d.id;
-        const addBtns = d.kind === 'straight'
-          ? `<button data-add="1" title="Add">+</button>`
-          : `<button data-add="1" title="Add, turning left">↺</button><button data-add="-1" title="Add, turning right">↻</button>`;
+        const addBtns = d.kind === 'curve'
+          ? `<button data-add="1" title="Add, turning left">↺</button><button data-add="-1" title="Add, turning right">↻</button>`
+          : `<button data-add="1" title="${d.kind === 'crossover' ? 'Add a pass through a crossover (pass through it twice to cross)' : 'Add'}">+</button>`;
         row.innerHTML = `
           <div class="sw" style="background:${d.color}"></div>
-          <div><div class="nm"></div>${d.kind === 'curve' ? `<div class="spec">${C.describe(d)}</div>` : ''}</div>
+          <div><div class="nm"></div>${d.kind !== 'straight' ? `<div class="spec">${C.describe(d)}</div>` : ''}</div>
           <input type="number" min="0" value="${d.owned}" title="Owned">
           <div class="used" title="Used in layout / owned"></div>
           <div class="btns">${addBtns}<button class="del" title="Remove piece type">✕</button></div>`;
@@ -190,7 +361,7 @@
         row.querySelectorAll('[data-add]').forEach(b =>
           b.addEventListener('click', () => this.addPiece(d.id, +b.dataset.add)));
         row.querySelector('.del').addEventListener('click', () => {
-          if (this.computed.used[d.id]) return;
+          if (this.state.layout.pieces.some(p => p.defId === d.id)) return;
           this.state.inventory = this.state.inventory.filter(x => x !== d);
           this.renderInventory();
           this.commit();
@@ -208,53 +379,155 @@
         const el = row.querySelector('.used');
         el.textContent = `${u}/${d.owned}`;
         el.classList.toggle('over', u > d.owned);
+        const inUse = this.state.layout.pieces.some(p => p.defId === d.id);
         const del = row.querySelector('.del');
-        del.disabled = u > 0;
-        del.title = u > 0 ? 'In use in the layout' : 'Remove piece type';
+        del.disabled = inUse;
+        del.title = inUse ? 'In use in the layout' : 'Remove piece type';
       }
     },
 
+    // Parts list: needed vs owned per piece type, plus support piers by height.
+    billOfMaterials() {
+      const used = this.computed.used;
+      const rows = this.state.inventory.filter(d => used[d.id])
+        .map(d => ({ def: d, need: used[d.id], owned: d.owned, buy: Math.max(0, used[d.id] - d.owned) }));
+      const piers = {};
+      for (const p of this.computed.analysis.piers) {
+        const h = Math.round(p.z * 4) / 4;
+        piers[h] = (piers[h] || 0) + 1;
+      }
+      return { rows, piers: Object.entries(piers).map(([h, n]) => ({ h: +h, n })).sort((a, b) => a.h - b.h) };
+    },
+
+    issues() {
+      const { result, analysis } = this.computed;
+      const out = [];
+      const n = result.placed.length;
+      if (!n) return out;
+      if (!result.closed) out.push(['warn', `Track is open: ${result.gap.toFixed(1)}" gap, ${Math.abs(result.headingErr).toFixed(0)}° off`]);
+      if (analysis.off.size) out.push(['bad', `${analysis.off.size} piece(s) hang off the table`]);
+      if (analysis.overlap.size) out.push(['bad', `${analysis.overlap.size} pieces overlap (cross only at a crossover or with ${this.state.settings.clearance}" clearance)`]);
+      if (analysis.steep.size) out.push(['bad', `${analysis.steep.size} piece(s) steeper than ${this.state.settings.maxGrade}%`]);
+      if (analysis.unlevel.size) out.push(['bad', 'A crossover is not level (both passes must be flat and at the same height)']);
+      if (analysis.unpaired.size) out.push(['warn', `${analysis.unpaired.size} crossover pass(es) not crossed: pass through it a second time at the crossing angle`]);
+      const short = this.state.inventory.filter(d => (this.computed.used[d.id] || 0) > d.owned);
+      if (short.length) out.push(['bad', 'Need more: ' + short.map(d => `${this.computed.used[d.id] - d.owned}× ${d.name}`).join(', ')]);
+      return out;
+    },
+
     renderStatus() {
-      const { result, analysis, used } = this.computed;
+      const { result, analysis } = this.computed;
       const n = result.placed.length;
       const rows = [];
       const stat = (k, v, cls) => rows.push(`<div class="stat"><span>${k}</span><span class="${cls || ''}">${v}</span></div>`);
-      stat('Pieces', n);
+      const pieces = Object.values(this.computed.used).reduce((a, b) => a + b, 0);
+      stat('Pieces', n ? `${pieces}` + (result.pairs ? ` (${n} passes)` : '') : '0');
       stat('Track length', n ? `${E.fmtFt(Math.round(result.length))} (${result.length.toFixed(1)}")` : '—');
+      if (n) {
+        stat('Lane 1 (left)', `${E.fmtFt(Math.round(result.laneL))} (${result.laneL.toFixed(1)}")`);
+        stat('Lane 2 (right)', `${E.fmtFt(Math.round(result.laneR))} (${result.laneR.toFixed(1)}")`);
+        const diff = result.laneL - result.laneR;
+        stat('Lane difference', Math.abs(diff) < 0.05 ? 'Equal ✓' : `${Math.abs(diff).toFixed(1)}" (lane ${diff > 0 ? 1 : 2} longer)`, Math.abs(diff) < 0.05 ? 'ok' : '');
+      }
       if (!n) stat('Loop', '—');
-      else if (result.closed) stat('Loop', 'Closed ✓', 'ok');
+      else if (result.closed) stat('Loop', result.pairs ? `Closed ✓ (${result.pairs} crossing${result.pairs > 1 ? 's' : ''})` : 'Closed ✓', 'ok');
       else stat('Loop', `Open: gap ${result.gap.toFixed(1)}", ${Math.abs(result.headingErr).toFixed(0)}° off`, 'warn');
       stat('Table fit', analysis.off.size ? `${analysis.off.size} piece(s) off table` : (n ? 'Fits ✓' : '—'), analysis.off.size ? 'bad' : 'ok');
       stat('Overlaps', analysis.overlap.size ? `${analysis.overlap.size} pieces overlap` : (n ? 'None ✓' : '—'), analysis.overlap.size ? 'bad' : 'ok');
-      const short = this.state.inventory.filter(d => (used[d.id] || 0) > d.owned)
-        .map(d => `${(used[d.id] || 0) - d.owned}× ${d.name}`);
-      stat('Inventory', short.length ? 'Short' : (n ? 'Enough ✓' : '—'), short.length ? 'bad' : 'ok');
-      if (short.length) rows.push(`<p class="hint">Need more: ${short.map(esc).join(', ')}</p>`);
+      const gradeBad = analysis.steep.size + analysis.unlevel.size;
+      if (analysis.piers.length || gradeBad) {
+        stat('Grades', gradeBad ? `${gradeBad} problem(s)` : 'OK ✓', gradeBad ? 'bad' : 'ok');
+        stat('Support piers', analysis.piers.length);
+      }
+      const short = this.state.inventory.some(d => (this.computed.used[d.id] || 0) > d.owned);
+      stat('Inventory', short ? 'Short' : (n ? 'Enough ✓' : '—'), short ? 'bad' : 'ok');
       const bb = analysis.bbox;
       if (bb) stat('Footprint', `${(bb.maxX - bb.minX).toFixed(1)}" × ${(bb.maxY - bb.minY).toFixed(1)}"`);
+      const notes = this.issues().filter(([, t]) => !t.startsWith('Track is open'));
+      for (const [cls, t] of notes) rows.push(`<p class="hint ${cls}">${esc(t)}</p>`);
       $('status').innerHTML = rows.join('');
     },
 
     renderSelection() {
       const i = this.state.selected, box = $('selection');
       const p = this.state.layout.pieces[i];
-      if (!p) {
+      const placed = this.computed.result.placed.find(q => q.index === i);
+      if (!p || !placed) {
         box.innerHTML = '<p class="hint">No piece selected: new pieces are added at the open end of the track.</p>';
         return;
       }
-      const d = this.defsById()[p.defId];
+      const d = placed.def, L = G.pieceLength(d);
+      const grade = (Math.abs(placed.z1 - placed.z0) / L) * 100;
+      const partner = placed.partner >= 0 ? ` · crosses #${placed.partner + 1}` : (d.kind === 'crossover' ? ' · not crossed yet' : '');
       box.innerHTML = `<div><b>#${i + 1}</b> <span class="sel-name"></span>
-          ${d.kind === 'curve' ? `<span class="hint">(${p.dir > 0 ? 'left' : 'right'})</span>` : ''}</div>
+          ${d.kind === 'curve' ? `<span class="hint">(${p.dir > 0 ? 'left' : 'right'})</span>` : ''}<span class="hint">${partner}</span></div>
         <p class="hint">New pieces are inserted after this one.</p>
         <div class="btns">
           ${d.kind === 'curve' ? '<button id="selFlip">Flip (F)</button>' : ''}
           <button id="selDel" class="danger">Remove (Del)</button>
           <button id="selNone">Deselect (Esc)</button>
-        </div>`;
+        </div>
+        <div class="height">
+          <label>Height at end <input id="selZ" type="number" min="0" step="0.25" value="${placed.z1}"> in</label>
+          <span class="hint">starts at ${r2(placed.z0)}" · grade ${grade.toFixed(1)}%</span>
+        </div>
+        <div class="btns"><button id="selBridge" title="Raise this piece to ${this.state.settings.clearance}&quot; and ramp the track on both sides">Make bridge here</button></div>`;
       box.querySelector('.sel-name').textContent = d.name;
       if ($('selFlip')) $('selFlip').onclick = () => this.flipSelected();
       $('selDel').onclick = () => this.removeSelected();
       $('selNone').onclick = () => this.select(-1);
+      $('selZ').onchange = e => this.setHeight(i, parseFloat(e.target.value) || 0);
+      $('selBridge').onclick = () => this.makeBridge(i);
+    },
+
+    // ---- Print --------------------------------------------------------------
+
+    print() {
+      const { result, analysis } = this.computed;
+      if (!result.placed.length) { alert('Nothing to print: the layout is empty.'); return; }
+      const t = this.state.table;
+      const cv = document.createElement('canvas');
+      cv.width = 2000; cv.height = Math.round(Math.min(2000 * (t.h / t.w), 2600) + 80);
+      E.drawPrint(cv, result, analysis, t);
+      const bom = this.billOfMaterials();
+      const bb = analysis.bbox;
+      const name = this.state.name || 'Slot car layout';
+      const issues = this.issues();
+      const fmt = v => `${E.fmtFt(Math.round(v))} (${v.toFixed(1)}")`;
+      const html = `
+        <h1>${esc(name)}</h1>
+        <div class="meta">Tyco HO · table ${t.w}" × ${t.h}" (${E.fmtFt(t.w)} × ${E.fmtFt(t.h)}) ·
+          footprint ${(bb.maxX - bb.minX).toFixed(1)}" × ${(bb.maxY - bb.minY).toFixed(1)}" · printed ${new Date().toLocaleDateString()}</div>
+        <img alt="Layout diagram">
+        <div class="cols">
+          <div>
+            <h2>Parts list</h2>
+            <table><thead><tr><th>Piece</th><th class="n">Needed</th><th class="n">Owned</th><th class="n">To buy</th></tr></thead><tbody>
+            ${bom.rows.map(r => `<tr><td>${esc(r.def.name)}</td><td class="n">${r.need}</td><td class="n">${r.owned}</td>
+              <td class="n ${r.buy ? 'buy' : ''}">${r.buy || '—'}</td></tr>`).join('')}
+            ${bom.piers.map(p => `<tr><td>Support pier, ${p.h}" high</td><td class="n">${p.n}</td><td class="n">—</td><td class="n">—</td></tr>`).join('')}
+            </tbody></table>
+          </div>
+          <div>
+            <h2>Track</h2>
+            <table><tbody>
+              <tr><td>Pieces</td><td class="n">${bom.rows.reduce((a, r) => a + r.need, 0)}</td></tr>
+              <tr><td>Track length</td><td class="n">${fmt(result.length)}</td></tr>
+              <tr><td>Lane 1 (left)</td><td class="n">${fmt(result.laneL)}</td></tr>
+              <tr><td>Lane 2 (right)</td><td class="n">${fmt(result.laneR)}</td></tr>
+              <tr><td>Crossings</td><td class="n">${result.pairs}</td></tr>
+              <tr><td>Max grade allowed</td><td class="n">${this.state.settings.maxGrade}%</td></tr>
+            </tbody></table>
+            <h2>Checks</h2>
+            ${issues.length ? `<ul>${issues.map(([, s]) => `<li>${esc(s)}</li>`).join('')}</ul>` : '<p>Closed loop, fits the table, no overlaps, enough pieces. ✓</p>'}
+            <p class="meta">Numbers on the diagram give the build order; a crossover shows both passes (e.g. 3/11). Heights are in inches above the table.</p>
+          </div>
+        </div>`;
+      const pv = $('printView');
+      pv.innerHTML = html;
+      const img = pv.querySelector('img');
+      img.onload = () => setTimeout(() => window.print(), 50);
+      img.src = cv.toDataURL('image/png');
     },
 
     // ---- Generator ----------------------------------------------------------
@@ -266,22 +539,32 @@
       btn.textContent = 'Stop';
       prog.textContent = 'Searching…';
       const inventory = clone(this.state.inventory), table = { ...this.state.table };
+      const allowX = $('gCross').checked;
+      const hasX = inventory.some(d => d.kind === 'crossover' && d.owned > 0);
       this.gen = SlotGen.generate({
         inventory, table,
         maxPieces: parseInt($('gMax').value, 10) || 24,
         timeLimit: parseFloat($('gTime').value) || 8,
         requireTerminal: $('gTerm').checked,
+        allowCrossovers: allowX,
       }, {
         progress: p => { prog.textContent = `Searching… ${p.found} layouts found (${(p.elapsed / 1000).toFixed(1)} s)`; },
         done: r => {
           this.gen = null;
           btn.textContent = 'Find layouts';
           if (r.error) { prog.textContent = r.error; return; }
-          const shown = r.results.slice(0, 40);
-          prog.textContent = r.results.length
-            ? `${r.results.length} distinct layouts found${r.exhausted ? ' (all possibilities searched)' : ''}. ` +
-              `Showing ${shown.length}, longest first. Click one to load it (undo restores your layout).`
+          // Keep figure-8s visible: show the longest of each kind.
+          const loops = r.results.filter(x => !x.crossovers), eights = r.results.filter(x => x.crossovers);
+          const shown = eights.slice(0, 16).concat(loops.slice(0, 40 - Math.min(16, eights.length)))
+            .sort((a, b) => b.length - a.length);
+          let msg = r.results.length
+            ? `${loops.length} loop(s) and ${eights.length} figure-8(s) found${r.exhausted ? ' (all possibilities searched)' : ''}. ` +
+              `Click one to load it (undo restores your layout).`
             : 'No closed layouts found. Try more pieces, a bigger table, a longer search, or unchecking the terminal requirement.';
+          if (allowX && hasX && eights.length < 3) {
+            msg += ' Few figure-8s: with 9" crossovers, figure-8s usually need a 4.5" length offset that 3"/6"/9"/15" straights can\'t make. Try a longer search, more 1/8 curves, or a custom piece that matches your track.';
+          }
+          prog.textContent = msg;
           this.showResults(shown, inventory, table);
         },
       });
@@ -292,8 +575,8 @@
       const byId = Object.fromEntries(inventory.map(d => [d.id, d]));
       for (const r of results) {
         const res = G.computeLayout({ start: { x: 0, y: 0, h: 0 }, pieces: r.pieces }, byId);
-        const an = G.analyze(res, { w: 1e6, h: 1e6 });
-        const bb = an.bbox, sh = { x: table.w / 2 - (bb.minX + bb.maxX) / 2, y: table.h / 2 - (bb.minY + bb.maxY) / 2 };
+        const bb = G.analyze(res, { w: 1e6, h: 1e6 }).bbox;
+        const sh = { x: table.w / 2 - (bb.minX + bb.maxX) / 2, y: table.h / 2 - (bb.minY + bb.maxY) / 2 };
         const placed = G.computeLayout({ start: { x: sh.x, y: sh.y, h: 0 }, pieces: r.pieces }, byId).placed;
         const div = document.createElement('div');
         div.className = 'result';
@@ -303,7 +586,8 @@
         div.appendChild(cv);
         const meta = document.createElement('div');
         meta.className = 'meta';
-        meta.textContent = `${r.count} pieces · ${E.fmtFt(Math.round(r.length))}`;
+        meta.innerHTML = `${r.count - (r.crossovers || 0)} pieces · ${E.fmtFt(Math.round(r.length))}` +
+          (r.crossovers ? ' · <span class="tag">figure-8</span>' : '');
         div.appendChild(meta);
         div.title = 'Load this layout';
         div.addEventListener('click', () => this.loadPieces(r.pieces));
@@ -314,18 +598,26 @@
     // ---- Wiring -------------------------------------------------------------
 
     bindUI() {
-      const t = this.state.table;
-      $('tableW').value = t.w; $('tableH').value = t.h;
+      this.syncInputs();
+      const t = this.state.table, st = this.state.settings;
       const updTable = () => {
         t.w = Math.max(12, parseFloat($('tableW').value) || t.w);
         t.h = Math.max(12, parseFloat($('tableH').value) || t.h);
-        $('tableFt').textContent = `${E.fmtFt(t.w)} × ${E.fmtFt(t.h)}`;
+        this.syncInputs();
         this.commit();
         this.editor.fit();
       };
-      $('tableFt').textContent = `${E.fmtFt(t.w)} × ${E.fmtFt(t.h)}`;
       $('tableW').addEventListener('change', updTable);
       $('tableH').addEventListener('change', updTable);
+      const updSettings = () => {
+        const s = this.state.settings;
+        s.maxGrade = Math.min(100, Math.max(1, parseFloat($('maxGrade').value) || st.maxGrade));
+        s.clearance = Math.max(0.5, parseFloat($('clearance').value) || st.clearance);
+        this.syncInputs();
+        this.commit();
+      };
+      $('maxGrade').addEventListener('change', updSettings);
+      $('clearance').addEventListener('change', updSettings);
 
       $('undo').onclick = () => this.undo();
       $('redo').onclick = () => this.redo();
@@ -333,6 +625,8 @@
       $('rotR').onclick = () => this.rotate(-45);
       $('centerBtn').onclick = () => this.centerOnTable();
       $('fit').onclick = () => this.editor.fit();
+      $('flatten').onclick = () => this.flatten();
+      $('print').onclick = () => this.print();
       $('clear').onclick = () => {
         if (!this.state.layout.pieces.length) return;
         this.pushHistory();
@@ -341,8 +635,19 @@
         this.commit();
       };
 
+      $('saveBtn').onclick = () => this.saveNamed();
+      $('saveName').addEventListener('keydown', e => { if (e.key === 'Enter') this.saveNamed(); });
+      $('saveName').addEventListener('change', e => { this.state.name = e.target.value.trim(); this.save(); });
+      $('exportBtn').onclick = () => this.exportFile();
+      $('importBtn').onclick = () => $('importFile').click();
+      $('importFile').addEventListener('change', e => {
+        const f = e.target.files[0];
+        if (f) this.importFile(f);
+        e.target.value = '';
+      });
+
       const kindSel = $('cKind');
-      const updKind = () => document.querySelectorAll('.c-straight, .c-curve').forEach(el => {
+      const updKind = () => document.querySelectorAll('.c-straight, .c-curve, .c-crossover').forEach(el => {
         el.style.display = el.classList.contains('c-' + kindSel.value) ? '' : 'none';
       });
       kindSel.addEventListener('change', updKind); updKind();
@@ -353,6 +658,10 @@
           const length = parseFloat($('cLength').value);
           if (!(length > 0)) return;
           d = { kind, length, name: `Straight ${length}"` };
+        } else if (kind === 'crossover') {
+          const length = parseFloat($('cLength').value), crossAngle = parseFloat($('cCross').value);
+          if (!(length > 0) || !(crossAngle > 0 && crossAngle <= 90)) return;
+          d = { kind, length, crossAngle, name: `Crossover ${crossAngle}° ${length}"` };
         } else {
           const radius = parseFloat($('cRadius').value), angle = parseFloat($('cAngle').value);
           if (!(radius > G.TRACK.width / 2) || !(angle > 0 && angle <= 180)) return;
@@ -383,11 +692,17 @@
         const n = this.state.layout.pieces.length, sel = this.state.selected;
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.shiftKey ? this.redo() : this.undo(); e.preventDefault(); }
         else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { this.redo(); e.preventDefault(); }
+        else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') { this.print(); e.preventDefault(); }
         else if (e.key === 'Delete' || e.key === 'Backspace') { this.removeSelected(); e.preventDefault(); }
         else if (e.key === 'f' || e.key === 'F') this.flipSelected();
         else if (e.key === 'Escape') this.select(-1);
         else if (e.key === 'ArrowLeft' && n) { this.select(sel <= 0 ? n - 1 : sel - 1); e.preventDefault(); }
         else if (e.key === 'ArrowRight' && n) { this.select(sel < 0 || sel >= n - 1 ? 0 : sel + 1); e.preventDefault(); }
+        else if ((e.key === 'PageUp' || e.key === 'PageDown') && sel >= 0) {
+          const z = this.state.layout.pieces[sel].z || 0;
+          this.setHeight(sel, z + (e.key === 'PageUp' ? 0.25 : -0.25));
+          e.preventDefault();
+        }
       });
     },
   };

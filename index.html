@@ -20,6 +20,11 @@
           <label>Depth <input id="tableH" type="number" min="12" step="1"> in</label>
         </div>
         <p class="hint" id="tableFt"></p>
+        <h2 class="sub">Bridges</h2>
+        <div class="row">
+          <label title="Steepest allowed slope">Max grade <input id="maxGrade" type="number" min="1" max="100" step="1"> %</label>
+          <label title="Height a bridge must clear over the track below">Clearance <input id="clearance" type="number" min="0.5" step="0.25"> in</label>
+        </div>
       </section>
       <section class="grow">
         <h2>Track inventory</h2>
@@ -29,11 +34,12 @@
           <summary>Add custom piece</summary>
           <div class="row">
             <label>Type
-              <select id="cKind"><option value="straight">Straight</option><option value="curve">Curve</option></select>
+              <select id="cKind"><option value="straight">Straight</option><option value="curve">Curve</option><option value="crossover">Crossover</option></select>
             </label>
-            <label class="c-straight">Length <input id="cLength" type="number" step="0.25" value="9"> in</label>
+            <label class="c-straight c-crossover">Length <input id="cLength" type="number" step="0.25" value="9"> in</label>
             <label class="c-curve">Radius <input id="cRadius" type="number" step="0.25" value="9"> in</label>
             <label class="c-curve">Angle <input id="cAngle" type="number" step="0.5" value="45">°</label>
+            <label class="c-crossover">Crossing angle <input id="cCross" type="number" step="0.5" value="90">°</label>
             <label>Owned <input id="cOwned" type="number" min="0" value="2"></label>
           </div>
           <button id="cAdd">Add piece</button>
@@ -52,11 +58,14 @@
         <button id="centerBtn" title="Center the layout on the table">Center on table</button>
         <span class="sep"></span>
         <button id="fit" title="Fit table in view">Fit view</button>
+        <button id="flatten" title="Set every piece back to table level">Flatten</button>
         <button id="clear" title="Remove all pieces">Clear</button>
+        <span class="sep"></span>
+        <button id="print" title="Print the layout diagram and parts list">🖨 Print</button>
       </div>
       <div id="canvasWrap"><canvas id="canvas"></canvas></div>
       <p class="hint footer-hint">Click a piece to select it · drag track to move the layout · drag empty space to pan · scroll to zoom ·
-        <kbd>Del</kbd> remove · <kbd>F</kbd> flip curve · <kbd>←</kbd><kbd>→</kbd> select prev/next · <kbd>Esc</kbd> deselect (add at end)</p>
+        <kbd>Del</kbd> remove · <kbd>F</kbd> flip curve · <kbd>←</kbd><kbd>→</kbd> select prev/next · <kbd>Esc</kbd> deselect (add at end) · <kbd>PgUp</kbd><kbd>PgDn</kbd> raise/lower joint</p>
     </section>
 
     <aside id="right">
@@ -65,20 +74,36 @@
         <div id="status"></div>
         <div id="selection"></div>
       </section>
+      <section>
+        <h2>Saved layouts</h2>
+        <div class="row">
+          <input id="saveName" type="text" placeholder="Layout name">
+          <button id="saveBtn">Save</button>
+        </div>
+        <div id="saves"></div>
+        <div class="row file-row">
+          <button id="exportBtn" title="Download table, inventory and layout as a JSON file">Export file</button>
+          <button id="importBtn" title="Load a previously exported JSON file">Import file</button>
+          <input id="importFile" type="file" accept=".json,application/json" hidden>
+        </div>
+        <p class="hint">Saves keep the layout and table in this browser. Files also carry your inventory and settings.</p>
+      </section>
       <section class="grow">
         <h2>Suggest layouts</h2>
-        <p class="hint">Searches for closed loops that fit the table using only the pieces you own (no crossovers).</p>
+        <p class="hint">Searches for closed loops and figure-8s that fit the table using only the pieces you own. Bridges are added by hand.</p>
         <div class="row">
           <label>Max pieces <input id="gMax" type="number" min="4" max="60" value="24"></label>
           <label>Search time <input id="gTime" type="number" min="1" max="120" value="8"> s</label>
         </div>
         <label class="check"><input id="gTerm" type="checkbox" checked> Must include a terminal track</label>
+        <label class="check"><input id="gCross" type="checkbox" checked> Also find figure-8s (uses a crossover)</label>
         <button id="gRun" class="primary">Find layouts</button>
         <p class="hint" id="gProgress"></p>
         <div id="gResults"></div>
       </section>
     </aside>
   </main>
+  <div id="printView"></div>
   <script src="js/geometry.js"></script>
   <script src="js/catalog.js"></script>
   <script src="js/generator.js"></script>

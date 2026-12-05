@@ -676,28 +676,40 @@
       prog.textContent = 'Searching…';
       const inventory = clone(this.state.inventory), table = clone(this.state.table);
       const allowX = $('gCross').checked;
+      const goal = $('gGoal').value;
+      let minP = Math.max(0, parseInt($('gMin').value, 10) || 0), maxP = Math.max(2, parseInt($('gMax').value, 10) || 24);
+      if (minP > maxP) { minP = maxP; $('gMin').value = minP; }
       const hasX = inventory.some(d => d.kind === 'crossover' && d.owned > 0);
       this.gen = SlotGen.generate({
         inventory, table,
-        maxPieces: parseInt($('gMax').value, 10) || 24,
+        maxPieces: maxP,
+        minPieces: minP,
+        goal,
         timeLimit: parseFloat($('gTime').value) || 8,
         requireTerminal: $('gTerm').checked,
         allowCrossovers: allowX,
       }, {
-        progress: p => { prog.textContent = `Searching… ${p.found} layouts found (${(p.elapsed / 1000).toFixed(1)} s)`; },
+        progress: p => {
+          const bestTxt = !p.best ? '' : p.goal === 'count' ? ` · best ${p.best} pieces` : ` · best ${E.fmtFt(Math.round(p.best))}`;
+          prog.textContent = `${p.growing ? 'Growing the best layouts' : 'Searching'}… ${p.found} layouts found${bestTxt} (${(p.elapsed / 1000).toFixed(1)} s)`;
+        },
         done: r => {
           this.gen = null;
           btn.textContent = 'Find layouts';
           if (r.error) { prog.textContent = r.error; return; }
-          // Keep figure-8s visible: show the longest of each kind.
           const loops = r.results.filter(x => !x.crossovers), eights = r.results.filter(x => x.crossovers);
-          const shown = eights.slice(0, 16).concat(loops.slice(0, 40 - Math.min(16, eights.length)))
-            .sort((a, b) => b.length - a.length);
+          // Variety: keep figure-8s visible by showing the longest of each kind.
+          // Maximize: the generator already returns the near-best layouts, best first.
+          const shown = goal !== 'any' ? r.results.slice(0, 40)
+            : eights.slice(0, 16).concat(loops.slice(0, 40 - Math.min(16, eights.length))).sort((a, b) => b.length - a.length);
+          const what = goal === 'count' ? ` with the most pieces (best ${r.best}, showing those within 2)`
+            : goal === 'length' ? ` with the longest track (best ${E.fmtFt(Math.round(r.best))}, showing those within 5%)` : '';
           let msg = r.results.length
-            ? `${loops.length} loop(s) and ${eights.length} figure-8(s) found${r.exhausted ? ' (all possibilities searched)' : ''}. ` +
+            ? `${loops.length} loop(s) and ${eights.length} figure-8(s) found${what}${r.exhausted ? ' (all possibilities searched)' : ''}. ` +
               `Click one to load it (undo restores your layout).`
-            : 'No closed layouts found. Try more pieces, a bigger table, a longer search, or unchecking the terminal requirement.';
-          if (allowX && hasX && eights.length < 3) {
+            : `No closed layouts found${minP ? ` with at least ${minP} pieces` : ''}. Try a lower minimum, a bigger table, a longer search, or unchecking the terminal requirement.`;
+          if (goal !== 'any' && r.results.length) msg += ' Longer searches usually find bigger layouts.';
+          if (goal === 'any' && allowX && hasX && eights.length < 3) {
             msg += ' Few figure-8s: with 9" crossovers, figure-8s usually need a 4.5" length offset that 3"/6"/9"/15" straights can\'t make. Try a longer search, more 1/8 curves, or a custom piece that matches your track.';
           }
           prog.textContent = msg;
@@ -817,6 +829,23 @@
       };
 
       $('gRun').onclick = () => this.runGenerator();
+      const hints = {
+        any: 'A wide mix of layouts, longest first.',
+        count: 'Uses as many of your pieces as it can; smaller layouts are skipped as bigger ones turn up.',
+        length: 'Uses as much track length as it can; shorter layouts are skipped as longer ones turn up.',
+      };
+      // Remember the generator options between visits.
+      const gIds = ['gGoal', 'gTime', 'gMin', 'gMax', 'gTerm', 'gCross'];
+      try {
+        const g = JSON.parse(localStorage.getItem('slotcar-designer-gen') || '{}');
+        for (const id of gIds) if (id in g) { if ($(id).type === 'checkbox') $(id).checked = g[id]; else $(id).value = g[id]; }
+      } catch (e) { /* ignore */ }
+      const saveGen = () => {
+        $('gGoalHint').textContent = hints[$('gGoal').value];
+        try { localStorage.setItem('slotcar-designer-gen', JSON.stringify(Object.fromEntries(gIds.map(id => [id, $(id).type === 'checkbox' ? $(id).checked : $(id).value])))); } catch (e) { /* ignore */ }
+      };
+      gIds.forEach(id => $(id).addEventListener('change', saveGen));
+      $('gGoalHint').textContent = hints[$('gGoal').value];
 
       window.addEventListener('keydown', e => {
         const tag = (e.target.tagName || '').toLowerCase();

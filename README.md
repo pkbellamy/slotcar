@@ -32,6 +32,11 @@ the folder with any static server, e.g. `python3 -m http.server`.
 - **Suggest layouts**: searches for distinct closed loops and figure-8s (through
   a crossover) that fit the table using only owned pieces, optionally requiring
   the terminal track. Click a result to load it; undo restores your layout.
+  Options: min/max pieces (physical pieces; a crossover counts once) and a goal:
+  Variety, Most pieces or Longest track. The maximize goals keep only layouts
+  near the best found (within 2 pieces / 5% of length), and periodically "grow"
+  the best ones by splitting pieces into smaller ones on the same path or
+  inserting matching straights on opposite sides of the loop.
 - **Save / load**: named saves in the browser (layout, table, settings), and
   JSON export/import of the whole project including inventory.
 - **Print**: a page with the numbered layout diagram, parts list (needed, owned,

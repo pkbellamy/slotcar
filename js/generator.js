@@ -65,7 +65,13 @@
 
   function generate(opts, cb) {
     const table = T.normalize(opts.table);
+    // Piece limits count physical pieces (a crossover passed twice is one piece).
     const maxPieces = Math.max(2, opts.maxPieces | 0 || 24);
+    const minPieces = Math.min(maxPieces, Math.max(0, opts.minPieces | 0));
+    // Goal: 'any' (variety), 'count' (most pieces) or 'length' (longest track).
+    const goal = opts.goal === 'count' || opts.goal === 'length' ? opts.goal : 'any';
+    const margin = best => (goal === 'count' ? 2 : best * 0.05);
+    let best = 0;
     const timeLimit = (opts.timeLimit || 8) * 1000;
     const maxKeep = 2000;
     const defs = opts.inventory.filter(d => d.owned > 0);
@@ -88,11 +94,18 @@
     const xDefs = opts.allowCrossovers ? defs.map((d, i) => i).filter(i => defs[i].kind === 'crossover') : [];
     const isX = defs.map(d => d.kind === 'crossover');
 
+    // The search tries moves in a random order whatever the goal: wide exploration
+    // finds bigger layouts than steering toward the goal does.
+    const orderMoves = () => shuffle(moves.map((_, k) => k));
+
     const chords = defs.map((d, i) => (isX[i] ? 0 : G.chord(d)));
     const angles = defs.map(d => (d.kind === 'curve' ? d.angle : 0));
     const lengths = defs.map(G.pieceLength);
     const byChord = defs.map((_, i) => i).sort((a, b) => chords[b] - chords[a]);
     const byAngle = defs.map((_, i) => i).filter(i => angles[i] > 0).sort((a, b) => angles[b] - angles[a]);
+    const lens = defs.map((d, i) => (isX[i] ? 0 : G.pieceLength(d)));
+    const ones = defs.map((_, i) => (isX[i] ? 0 : 1));
+    const byLen = defs.map((_, i) => i).sort((a, b) => lens[b] - lens[a]);
     const counts = defs.map(d => d.owned);
 
     function cap(sorted, values, slots) {
@@ -148,7 +161,8 @@
     };
 
     // Search state, indexed by depth.
-    const D = maxPieces + 1;
+    const D = maxPieces + 2;
+    let maxChain = maxPieces;   // chain length limit (one more for a figure-8's second crossover pass)
     const px = new Float64Array(D), py = new Float64Array(D), ph = new Float64Array(D);
     const turn = new Float64Array(D), sLen = new Float64Array(D), sc = new Int32Array(D);
     const phase = new Int8Array(D), consumed = new Uint8Array(D);
@@ -181,15 +195,34 @@
     function record(d, lastMove, total) {
       const s = seq.slice(0, d).concat([lastMove]);
       if (opts.requireTerminal && !s.some(m => m.i === termIdx)) return;
+      const pairs = s.filter(m => isX[m.i]).length / 2, count = s.length - pairs;
+      if (count < minPieces || count > maxPieces) return;
+      if (goal !== 'any') {
+        const score = goal === 'count' ? count : total;
+        if (score < best - margin(best)) return;
+        if (score > best) best = score;
+      }
+      addResult(s, total, { x: S.x, y: S.y, h: S.h });
+    }
+
+    // Same-shape layouts collapse to one result; keep the one that scores better
+    // (e.g. a 9" straight split into 6" + 3" has the same shape but more pieces).
+    function addResult(s, total, start) {
       const key = shapeKey(s, defs);
-      if (found.has(key) || found.size >= maxKeep) return;
+      const old = found.get(key);
+      if (old) {
+        const pairs = s.filter(m => isX[m.i]).length / 2;
+        const better = goal === 'count' ? s.length - pairs > old.count - old.crossovers : total > old.length + 0.01;
+        if (!better) return false;
+      } else if (found.size >= maxKeep) return false;
       found.set(key, {
         pieces: s.map(m => ({ defId: defs[m.i].id, dir: m.dir })),
-        start: { x: S.x, y: S.y, h: S.h },
+        start,
         length: total,
         count: s.length,
         crossovers: s.filter(m => isX[m.i]).length / 2,
       });
+      return true;
     }
 
     // Try to place move `mv` at depth d (state for depth d must be current).
@@ -214,7 +247,7 @@
       if (!closes) {
         // Must still be able to reach a target pose with a matching total turn.
         if (partner < 0) counts[mv.i]--;
-        const slots = maxPieces - d - 1;
+        const slots = maxChain - d - 1;
         const tc = cap(byAngle, angles, slots) + 0.5, rc = cap(byChord, chords, slots) + POS_TOL;
         if (partner < 0) counts[mv.i]++;
         let ok = false;
@@ -225,8 +258,18 @@
         if (!ok) return 0;
       }
 
+      // Skip branches that can no longer reach the piece minimum.
+      const s0 = sLen[d], segLen = lengths[mv.i];
+      if (!closes && minPieces) {
+        if (partner < 0) counts[mv.i]--;
+        const used = d + 1 - (mode === 'x' && (phase[d] || partner >= 0) ? 1 : 0);
+        const ok = used + cap(byLen, ones, maxChain - d - 1) >= minPieces;
+        if (partner < 0) counts[mv.i]++;
+        if (!ok) return 0;
+      }
+
       // Collision check of the new piece's samples against the track laid so far.
-      const base = sc[d], s0 = sLen[d], segLen = lengths[mv.i];
+      const base = sc[d];
       const nearStart = dist0 < ARC_GAP;
       for (let k = 1; k <= r.n; k++) {
         const qx = x0 + r.xs[k], qy = y0 + r.ys[k], qs = s0 + (segLen * k) / r.n;
@@ -248,7 +291,7 @@
       }
 
       if (closes) return 1;
-      if (d + 1 >= maxPieces) return 0;
+      if (d + 1 >= maxChain) return 0;
 
       if (partner < 0) counts[mv.i]--;
       consumed[d] = partner < 0 ? 1 : 0;
@@ -300,7 +343,7 @@
       const kx = Math.round((tx - px[d]) / Q), ky = Math.round((ty - py[d]) / Q);
       for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
         const list = tbl.get(kt + '|' + (kx + ox) + '|' + (ky + oy));
-        if (list) for (const tail of list) if (d + tail.length <= maxPieces) yield tail;
+        if (list) for (const tail of list) if (d + tail.length <= maxChain) yield tail;
       }
     }
 
@@ -346,7 +389,7 @@
             for (let k = d; k <= dd; k++) { orders[k] = []; idx[k] = 0; }
             depth = dd + 1;
             tryClosingTails(depth);
-            orders[depth] = shuffle(moves.map((_, k) => k)); idx[depth] = 0;
+            orders[depth] = orderMoves(); idx[depth] = 0;
             return true;
           }
         }
@@ -363,8 +406,9 @@
       restartNodes = 0; restarts++;
       if (!pickStart()) { depth = -1; return; }
       mode = xDefs.length && restarts % 2 === 0 ? 'x' : 'loop';
+      maxChain = maxPieces + (mode === 'x' ? 1 : 0);
       if (mode === 'loop') {
-        orders[0] = opts.requireTerminal ? [moves.findIndex(m => m.i === termIdx)] : shuffle(moves.map((_, k) => k));
+        orders[0] = opts.requireTerminal ? [moves.findIndex(m => m.i === termIdx)] : orderMoves();
         idx[0] = 0; depth = 0;
         return;
       }
@@ -380,7 +424,7 @@
       orders[0] = []; idx[0] = 0; depth = 0;
       if (place(0, { i: xIdx, dir: 1 }, -1) !== 2) { depth = -1; return; }
       depth = 1;
-      orders[1] = shuffle(moves.map((_, k) => k)); idx[1] = 0;
+      orders[1] = orderMoves(); idx[1] = 0;
     }
 
     // One search node. Returns false when the search space for this restart is exhausted.
@@ -401,19 +445,121 @@
       if (mode === 'x' && phase[depth] === 0) {
         if (tryCrossing(depth)) return true;
       } else tryClosingTails(depth);
-      orders[depth] = shuffle(moves.map((_, k) => k)); idx[depth] = 0;
+      orders[depth] = orderMoves(); idx[depth] = 0;
       return true;
+    }
+
+    // ---- Growing (maximize modes) ---------------------------------------------
+    // Grow the best layouts with edits that keep the loop closed: split a piece into
+    // smaller ones on the same path, or insert the same straight at two points that
+    // head in opposite directions.
+    const byId = Object.fromEntries(defs.map(d => [d.id, d]));
+    const idx0 = Object.fromEntries(defs.map((d, i) => [d.id, i]));
+    const plain = defs.filter(d => d.kind === 'straight' && !d.terminal);
+    const splits = {};
+    for (const d of defs) {
+      const out = [];
+      if (d.kind === 'straight' && !d.terminal) {
+        for (const a of plain) for (const b of plain) {
+          if (a.length + b.length === d.length && a.length >= b.length) out.push([a.id, b.id]);
+        }
+      } else if (d.kind === 'curve') {
+        const h = defs.find(c => c.kind === 'curve' && c.radius === d.radius && Math.abs(c.angle * 2 - d.angle) < 1e-6);
+        if (h) out.push([h.id, h.id]);
+      }
+      if (out.length) splits[d.id] = out;
+    }
+    const score = r => (goal === 'count' ? r.count - r.crossovers : r.length);
+
+    function evaluate(pieces, start, pairs) {
+      const res = G.computeLayout({ start, pieces }, byId);
+      if (!res.closed || res.pairs !== pairs) return null;
+      let n = 0;
+      for (const [id, u] of Object.entries(res.used)) { if (u > byId[id].owned) return null; n += u; }
+      if (n > maxPieces) return null;
+      const an = G.analyze(res, table, null);
+      if (an.off.size || an.overlap.size || an.unpaired.size) return null;
+      return { res, count: n };
+    }
+
+    let growQueue = null, growSteps = 0;
+    const grown = new Set();
+    // Queue the best layouts that haven't been grown yet. Returns false if none.
+    function startGrowing() {
+      growQueue = Array.from(found.entries()).filter(([k]) => !grown.has(k))
+        .sort((a, b) => score(b[1]) - score(a[1])).slice(0, 8)
+        .map(([k, r]) => { grown.add(k); return { pieces: r.pieces.map(p => ({ ...p })), start: r.start, pairs: r.crossovers }; });
+      return growQueue.length > 0;
+    }
+    function growStep() {
+      const cur = growQueue[0];
+      if (!cur) return false;
+      const res = G.computeLayout({ start: cur.start, pieces: cur.pieces }, byId);
+      const left = id => byId[id].owned - (res.used[id] || 0);
+      const ops = [];
+      if (goal === 'count') {
+        cur.pieces.forEach((p, k) => {
+          for (const [a, b] of splits[p.defId] || []) {
+            if (a === b ? left(a) >= 2 : left(a) >= 1 && left(b) >= 1) ops.push({ k, a, b, dir: p.dir });
+          }
+        });
+      }
+      const pl = res.placed;
+      for (let i = 0; i < pl.length; i++) for (let j = i + 1; j < pl.length; j++) {
+        if (Math.abs(Math.abs(G.normDeg(pl[i].pose.h - pl[j].pose.h)) - 180) > 0.5) continue;
+        for (const st of plain) if (left(st.id) >= 2) ops.push({ i: pl[i].index, j: pl[j].index, s: st.id });
+      }
+      shuffle(ops);
+      for (const op of ops.slice(0, 60)) {
+        const pieces = cur.pieces.slice();
+        if (op.s) {
+          pieces.splice(op.j, 0, { defId: op.s, dir: 1 });
+          pieces.splice(op.i, 0, { defId: op.s, dir: 1 });
+        } else {
+          pieces.splice(op.k, 1, { defId: op.a, dir: op.dir }, { defId: op.b, dir: op.dir });
+        }
+        const ev = evaluate(pieces, cur.start, cur.pairs);
+        if (!ev) continue;
+        cur.pieces = pieces;
+        growSteps++;
+        const seq = pieces.map(p => ({ i: idx0[p.defId], dir: p.dir }));
+        const sc = goal === 'count' ? ev.count : ev.res.length;
+        if (sc > best) best = sc;
+        if (opts.requireTerminal ? seq.some(m => m.i === termIdx) : true) addResult(seq, ev.res.length, { ...cur.start });
+        return true;
+      }
+      growQueue.shift(); // no edit fits: this layout is done
+      return growQueue.length > 0;
     }
 
     let exhausted = false;
     function finish() {
-      const results = Array.from(found.values()).sort((a, b) => b.length - a.length || a.count - b.count);
-      cb.done({ results, nodes, restarts, exhausted, elapsed: performance.now() - t0 });
+      const pc = r => r.count - r.crossovers;
+      let results = Array.from(found.values());
+      if (goal === 'count') {
+        results = results.filter(r => pc(r) >= best - margin(best)).sort((a, b) => pc(b) - pc(a) || b.length - a.length);
+      } else if (goal === 'length') {
+        results = results.filter(r => r.length >= best - margin(best)).sort((a, b) => b.length - a.length || pc(b) - pc(a));
+      } else results.sort((a, b) => b.length - a.length || pc(a) - pc(b));
+      cb.done({ results, nodes, restarts, exhausted, best, goal, growSteps, elapsed: performance.now() - t0 });
     }
 
+    // In a maximize mode the search pauses at checkpoints (every 20% of the time) to
+    // grow its best new layouts, then carries on searching.
+    let growing = false, nextGrow = timeLimit * 0.2;
     function slice() {
       if (cancelled) return finish();
       const end = performance.now() + 25;
+      if (growing) {
+        let more = true;
+        while (more && performance.now() < end) more = growStep();
+        const elapsed = performance.now() - t0;
+        if (cb.progress) cb.progress({ nodes, found: found.size, elapsed, best, goal, growing: true });
+        if (!more) growing = false;
+        if (elapsed >= timeLimit || (!more && exhausted)) return finish();
+        setTimeout(slice, 0);
+        return;
+      }
       outer: while (performance.now() < end) {
         for (let k = 0; k < 2000; k++) {
           if (!stepOnce()) {
@@ -424,7 +570,11 @@
         }
       }
       const elapsed = performance.now() - t0;
-      if (cb.progress) cb.progress({ nodes, found: found.size, elapsed });
+      if (cb.progress) cb.progress({ nodes, found: found.size, elapsed, best, goal });
+      if (goal !== 'any' && (exhausted || elapsed >= nextGrow || elapsed >= timeLimit)) {
+        nextGrow = elapsed + timeLimit * 0.2;
+        if (startGrowing()) { growing = true; setTimeout(slice, 0); return; }
+      }
       if (exhausted || elapsed >= timeLimit || found.size >= maxKeep) return finish();
       setTimeout(slice, 0);
     }

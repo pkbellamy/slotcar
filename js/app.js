@@ -24,6 +24,9 @@
     state: null, computed: null, history: [], future: [], editor: null,
 
     init() {
+      // Hosted as a claude.ai artifact, file saves go through the downloads capability.
+      this.downloads = window.claude && typeof window.claude.use === 'function'
+        ? Promise.resolve(window.claude.use('downloads')).catch(() => null) : Promise.resolve(null);
       this.state = this.load() || defaultState();
       this.colorize();
       this.recompute();
@@ -238,6 +241,14 @@
       this.centerOnTable(false);
     },
 
+    notify(msg, kind) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.className = 'show ' + (kind || '');
+      clearTimeout(this.toastTimer);
+      this.toastTimer = setTimeout(() => { el.className = ''; }, 4500);
+    },
+
     // ---- Save / load --------------------------------------------------------
 
     snapshot() {
@@ -248,7 +259,7 @@
       try { return JSON.parse(localStorage.getItem(SAVES)) || []; } catch (e) { return []; }
     },
     writeSaves(list) {
-      try { localStorage.setItem(SAVES, JSON.stringify(list)); return true; } catch (e) { alert('Could not save: browser storage is unavailable or full.'); return false; }
+      try { localStorage.setItem(SAVES, JSON.stringify(list)); return true; } catch (e) { this.notify('Could not save: browser storage is unavailable or full. Use Export file instead.', 'bad'); return false; }
     },
     saveNamed() {
       const name = $('saveName').value.trim();
@@ -256,7 +267,7 @@
       this.state.name = name;
       const list = this.readSaves().filter(s => s.name !== name);
       list.unshift({ ...this.snapshot(), savedAt: Date.now() });
-      if (this.writeSaves(list)) { this.save(); this.renderSaves(); }
+      if (this.writeSaves(list)) { this.save(); this.renderSaves(); this.notify(`Saved "${name}".`); }
     },
     // Apply a saved/imported project. Browser saves restore table, settings and layout
     // and add any missing piece types; files (`full`) also replace the inventory.
@@ -282,14 +293,13 @@
       this.renderInventory();
       this.commit();
       this.editor.fit();
-      if (missing) alert(`${missing} piece(s) refer to track types not in the inventory and were skipped.`);
+      if (missing) this.notify(`${missing} piece(s) refer to track types not in the inventory and were skipped.`, 'bad');
     },
     loadNamed(name) {
       const s = this.readSaves().find(x => x.name === name);
       if (s) this.applyProject(s, false);
     },
     deleteNamed(name) {
-      if (!confirm(`Delete saved layout "${name}"?`)) return;
       this.writeSaves(this.readSaves().filter(s => s.name !== name));
       this.renderSaves();
     },
@@ -305,15 +315,28 @@
         row.querySelector('.nm').textContent = s.name;
         row.querySelector('.when').textContent = s.savedAt ? new Date(s.savedAt).toLocaleDateString() : '';
         row.querySelector('.nm').onclick = () => this.loadNamed(s.name);
-        row.querySelector('button').onclick = () => this.deleteNamed(s.name);
+        // Click twice to delete.
+        const del = row.querySelector('button');
+        del.onclick = () => {
+          if (del.dataset.armed) return this.deleteNamed(s.name);
+          del.dataset.armed = '1'; del.textContent = 'Delete?'; del.classList.add('danger');
+          setTimeout(() => { if (del.isConnected) { delete del.dataset.armed; del.textContent = '✕'; del.classList.remove('danger'); } }, 3000);
+        };
         box.appendChild(row);
       }
     },
-    exportFile() {
+    async exportFile() {
       const data = JSON.stringify(this.snapshot(), null, 2);
+      const filename = (this.state.name || 'slotcar-layout').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') + '.json';
+      const dl = await this.downloads;
+      if (dl) {
+        try { await dl.save({ filename, data }); this.notify('Layout file saved.'); }
+        catch (e) { if (e && e.code !== 'declined') this.notify('Could not save the file here' + (e.message ? `: ${e.message}` : '.'), 'bad'); }
+        return;
+      }
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
-      a.download = (this.state.name || 'slotcar-layout').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') + '.json';
+      a.download = filename;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     },
@@ -321,7 +344,7 @@
       const rd = new FileReader();
       rd.onload = () => {
         try { this.applyProject(JSON.parse(rd.result), true); }
-        catch (e) { alert('Could not import: ' + e.message); }
+        catch (e) { this.notify('Could not import: ' + e.message, 'bad'); }
       };
       rd.readAsText(file);
     },
@@ -484,7 +507,7 @@
 
     print() {
       const { result, analysis } = this.computed;
-      if (!result.placed.length) { alert('Nothing to print: the layout is empty.'); return; }
+      if (!result.placed.length) { this.notify('Nothing to print: the layout is empty.', 'bad'); return; }
       const t = this.state.table;
       const cv = document.createElement('canvas');
       cv.width = 2000; cv.height = Math.round(Math.min(2000 * (t.h / t.w), 2600) + 80);
@@ -495,6 +518,13 @@
       const issues = this.issues();
       const fmt = v => `${E.fmtFt(Math.round(v))} (${v.toFixed(1)}")`;
       const html = `
+        <div class="pv-bar">
+          <b>Print preview</b>
+          <span class="hint">If Print does nothing here, open the app's index.html directly in your browser to print.</span>
+          <span class="grow"></span>
+          <button id="pvPrint" class="primary">🖨 Print</button>
+          <button id="pvClose">Close</button>
+        </div>
         <h1>${esc(name)}</h1>
         <div class="meta">Tyco HO · table ${t.w}" × ${t.h}" (${E.fmtFt(t.w)} × ${E.fmtFt(t.h)}) ·
           footprint ${(bb.maxX - bb.minX).toFixed(1)}" × ${(bb.maxY - bb.minY).toFixed(1)}" · printed ${new Date().toLocaleDateString()}</div>
@@ -525,9 +555,10 @@
         </div>`;
       const pv = $('printView');
       pv.innerHTML = html;
-      const img = pv.querySelector('img');
-      img.onload = () => setTimeout(() => window.print(), 50);
-      img.src = cv.toDataURL('image/png');
+      pv.classList.add('open');
+      $('pvClose').onclick = () => pv.classList.remove('open');
+      $('pvPrint').onclick = () => { try { window.print(); } catch (e) { /* blocked */ } };
+      pv.querySelector('img').src = cv.toDataURL('image/png');
     },
 
     // ---- Generator ----------------------------------------------------------
@@ -695,7 +726,7 @@
         else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') { this.print(); e.preventDefault(); }
         else if (e.key === 'Delete' || e.key === 'Backspace') { this.removeSelected(); e.preventDefault(); }
         else if (e.key === 'f' || e.key === 'F') this.flipSelected();
-        else if (e.key === 'Escape') this.select(-1);
+        else if (e.key === 'Escape') { if ($('printView').classList.contains('open')) $('printView').classList.remove('open'); else this.select(-1); }
         else if (e.key === 'ArrowLeft' && n) { this.select(sel <= 0 ? n - 1 : sel - 1); e.preventDefault(); }
         else if (e.key === 'ArrowRight' && n) { this.select(sel < 0 || sel >= n - 1 ? 0 : sel + 1); e.preventDefault(); }
         else if ((e.key === 'PageUp' || e.key === 'PageDown') && sel >= 0) {

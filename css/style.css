@@ -75,12 +75,33 @@ input[type=text] { background: #15171a; color: #e6e6e6; border: 1px solid #3a3e4
 #selection .height input { width: 56px; }
 .result .tag { color: #ffc35c; }
 #printView { display: none; }
+#printView.open { display: block; position: fixed; inset: 0; z-index: 20; overflow: auto; background: #fff; color: #111; padding: 0 24px 24px; font: 14px/1.4 system-ui, sans-serif; }
+#printView.open img { width: 100%; max-width: 1100px; border: 1px solid #ccc; display: block; }
+#printView.open table { border-collapse: collapse; width: 100%; }
+#printView.open th, #printView.open td { border-bottom: 1px solid #ddd; padding: 3px 6px; text-align: left; }
+#printView.open td.n, #printView.open th.n { text-align: right; }
+#printView.open .cols { display: flex; gap: 24px; flex-wrap: wrap; max-width: 1100px; }
+#printView.open .cols > div { flex: 1; min-width: 280px; }
+#printView.open h2 { color: #111; text-transform: none; letter-spacing: 0; font-size: 15px; }
+#printView.open .meta { color: #555; }
+#printView.open .buy { font-weight: 700; color: #b00; }
+.pv-bar { position: sticky; top: 0; display: flex; align-items: center; gap: 10px; padding: 10px 0; background: #fff; border-bottom: 1px solid #ddd; margin-bottom: 12px; flex-wrap: wrap; }
+.pv-bar .grow { flex: 1; }
+.pv-bar .hint { color: #666; }
+.pv-bar button { color: #111; background: #f1f1f1; border-color: #ccc; }
+.pv-bar button.primary { color: #fff; background: #2f6fd6; border-color: #2f6fd6; }
+#toast { position: fixed; left: 50%; bottom: 48px; transform: translateX(-50%) translateY(20px); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
+  background: #2b2f36; border: 1px solid #434850; color: #e6e6e6; padding: 8px 14px; border-radius: 6px; z-index: 30; max-width: 80vw; }
+#toast.show { opacity: 1; transform: translateX(-50%); }
+#toast.bad { border-color: #a04040; }
+@media (prefers-reduced-motion: reduce) { #toast { transition: none; } }
 
 @media print {
   @page { margin: 12mm; }
   body { background: #fff; color: #111; display: block; height: auto; }
   header, main { display: none !important; }
-  #printView { display: block; font: 11pt/1.35 system-ui, sans-serif; }
+  #printView, #printView.open { display: block; position: static; padding: 0; font: 11pt/1.35 system-ui, sans-serif; }
+  #printView .pv-bar, #toast { display: none !important; }
   #printView h1 { font-size: 16pt; margin: 0 0 2pt; }
   #printView .meta { color: #555; margin-bottom: 8pt; }
   #printView img { width: 100%; border: 1px solid #ccc; }

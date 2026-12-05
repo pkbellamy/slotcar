@@ -114,3 +114,14 @@ input[type=text] { background: #15171a; color: #e6e6e6; border: 1px solid #3a3e4
   #printView .buy { font-weight: 700; color: #b00; }
   #printView ul { margin: 0; padding-left: 14pt; }
 }
+
+#tableParts { display: flex; flex-direction: column; gap: 4px; }
+.part { display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: #262a30; border: 1px solid transparent; border-radius: 4px; }
+.part.sel { border-color: #ffd23f; }
+.part .no { color: #8b939c; width: 20px; flex: none; cursor: pointer; }
+.part input { width: 46px; padding: 3px 3px; }
+.part .x { color: #8b939c; }
+.part .del { margin-left: auto; background: none; border: none; color: #6c737c; padding: 2px 4px; }
+.part .del:hover { color: #ff8a80; background: none; }
+#editTable.on { background: #ffd23f; color: #111; border-color: #ffd23f; }
+#tableFt.bad { color: #ff6b6b; }

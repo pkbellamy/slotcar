@@ -1,7 +1,7 @@
 /* Application state, side panels and wiring. */
 (function () {
   'use strict';
-  const G = window.SlotGeom, C = window.SlotCatalog, E = window.SlotEditor;
+  const G = window.SlotGeom, C = window.SlotCatalog, E = window.SlotEditor, T = window.SlotTable;
   const STORE = 'slotcar-designer-v1';
   const SAVES = 'slotcar-designer-saves';
   const $ = id => document.getElementById(id);
@@ -9,12 +9,11 @@
   const r2 = v => Math.round(v * 100) / 100;
 
   function defaultState() {
-    const table = { w: 72, h: 36 };
     return {
-      table,
+      table: T.fromPreset('rect'),
       settings: { ...G.DEFAULT_SETTINGS },
       inventory: clone(C.DEFAULT_PIECES),
-      layout: { start: { x: table.w / 2 - 12, y: 8, h: 0 }, pieces: [] },
+      layout: { start: { x: 24, y: 8, h: 0 }, pieces: [] },
       name: '',
       selected: -1,
     };
@@ -22,6 +21,7 @@
 
   const app = {
     state: null, computed: null, history: [], future: [], editor: null,
+    tableEdit: false, selPart: -1,
 
     init() {
       // Hosted as a claude.ai artifact, file saves go through the downloads capability.
@@ -43,7 +43,7 @@
         if (s && s.table && Array.isArray(s.inventory) && s.layout) {
           // Add piece types introduced since the state was saved (owned 0).
           for (const d of C.DEFAULT_PIECES) if (!s.inventory.some(x => x.id === d.id)) s.inventory.push({ ...d, owned: 0 });
-          return { settings: { ...G.DEFAULT_SETTINGS }, name: '', ...s, selected: -1 };
+          return { settings: { ...G.DEFAULT_SETTINGS }, name: '', ...s, table: T.normalize(s.table), selected: -1 };
         }
       } catch (e) { /* ignore */ }
       return null;
@@ -78,24 +78,31 @@
     },
     commit() { this.save(); this.refresh(); },
 
+    // Undo history holds the layout and the table together.
+    snap() { return clone({ layout: this.state.layout, table: this.state.table }); },
+    restore(h) {
+      const tableChanged = JSON.stringify(h.table) !== JSON.stringify(this.state.table);
+      this.state.layout = h.layout; this.state.table = h.table;
+      this.state.selected = -1;
+      if (this.selPart >= this.state.table.parts.length) this.selPart = -1;
+      this.renderTableParts();
+      this.commit();
+      if (tableChanged) this.editor.draw();
+    },
     pushHistory() {
-      this.history.push(clone(this.state.layout));
+      this.history.push(this.snap());
       if (this.history.length > 200) this.history.shift();
       this.future = [];
     },
     undo() {
       if (!this.history.length) return;
-      this.future.push(clone(this.state.layout));
-      this.state.layout = this.history.pop();
-      this.state.selected = -1;
-      this.commit();
+      this.future.push(this.snap());
+      this.restore(this.history.pop());
     },
     redo() {
       if (!this.future.length) return;
-      this.history.push(clone(this.state.layout));
-      this.state.layout = this.future.pop();
-      this.state.selected = -1;
-      this.commit();
+      this.history.push(this.snap());
+      this.restore(this.future.pop());
     },
 
     select(i) {
@@ -113,6 +120,7 @@
     },
 
     addPiece(defId, dir) {
+      if (this.tableEdit) this.setTableEdit(false);
       this.pushHistory();
       const pieces = this.state.layout.pieces;
       const at = this.state.selected >= 0 ? this.state.selected + 1 : pieces.length;
@@ -229,16 +237,113 @@
       const c = this.layoutCenter();
       if (!c) return;
       if (record) this.pushHistory();
-      const t = this.state.table, s = this.state.layout.start;
+      const b = T.bounds(this.state.table), s = this.state.layout.start;
       const q = v => Math.round(v * 4) / 4;
-      this.setStart({ x: q(s.x + t.w / 2 - c.x), y: q(s.y + t.h / 2 - c.y), h: s.h });
+      this.setStart({ x: q(s.x + (b.minX + b.maxX) / 2 - c.x), y: q(s.y + (b.minY + b.maxY) / 2 - c.y), h: s.h });
     },
-    loadPieces(pieces) {
+    loadPieces(pieces, start) {
       this.pushHistory();
-      this.state.layout = { start: { x: 0, y: 0, h: 0 }, pieces: clone(pieces) };
+      this.state.layout = { start: start ? { ...start } : { x: 0, y: 0, h: 0 }, pieces: clone(pieces) };
       this.state.selected = -1;
-      this.recompute();
-      this.centerOnTable(false);
+      if (start) this.commit();
+      else { this.recompute(); this.centerOnTable(false); }
+    },
+
+    // ---- Table shape --------------------------------------------------------
+
+    setTableEdit(on) {
+      this.tableEdit = on;
+      if (on) this.state.selected = -1;
+      else this.selPart = -1;
+      $('editTable').classList.toggle('on', on);
+      $('editTable').textContent = on ? 'Done editing' : 'Edit on canvas';
+      this.renderTableParts();
+      this.refresh();
+    },
+    selectPart(i) {
+      this.selPart = i;
+      this.renderTableParts();
+      this.editor.draw();
+    },
+    movePart(i, x, y) {
+      const p = this.state.table.parts[i];
+      if (!p) return;
+      p.x = x; p.y = y;
+      this.refresh();
+    },
+    // Keep the table's lower-left corner at the origin (moving the track with it),
+    // then save and redraw.
+    commitTable(fit) {
+      const t = this.state.table, b = T.bounds(t);
+      if (b.minX || b.minY) {
+        for (const p of t.parts) { p.x = r2(p.x - b.minX); p.y = r2(p.y - b.minY); }
+        const s = this.state.layout.start;
+        this.state.layout.start = { ...s, x: s.x - b.minX, y: s.y - b.minY };
+      }
+      this.renderTableParts();
+      this.commit();
+      if (fit) this.editor.fit();
+    },
+    setPart(i, key, v) {
+      const p = this.state.table.parts[i];
+      if (!p || !isFinite(v)) return;
+      if ((key === 'w' || key === 'h') && v < 3) v = 3;
+      if (p[key] === v) return;
+      this.pushHistory();
+      p[key] = r2(v);
+      this.commitTable(false);
+    },
+    addPart() {
+      const b = T.bounds(this.state.table);
+      this.pushHistory();
+      this.state.table.parts.push(T.rect(b.maxX, b.minY, 24, Math.min(24, b.h || 24)));
+      this.selPart = this.state.table.parts.length - 1;
+      this.commitTable(true);
+    },
+    removePart(i) {
+      if (this.state.table.parts.length < 2) return;
+      this.pushHistory();
+      this.state.table.parts.splice(i, 1);
+      this.selPart = -1;
+      this.commitTable(true);
+    },
+    applyPreset(key) {
+      if (!T.PRESETS[key]) return;
+      this.pushHistory();
+      this.state.table = T.fromPreset(key);
+      this.selPart = -1;
+      this.commitTable(true);
+      if (this.computed.result.placed.length) this.centerOnTable(false);
+    },
+    renderTableParts() {
+      const box = $('tableParts'), t = this.state.table;
+      box.innerHTML = '';
+      t.parts.forEach((p, i) => {
+        if (p.type !== 'rect') return;
+        const row = document.createElement('div');
+        row.className = 'part' + (i === this.selPart ? ' sel' : '');
+        row.innerHTML = `<span class="no" title="Select">#${i + 1}</span>
+          <input type="number" step="0.5" min="3" data-k="w" title="Width (in)"><span class="x">×</span>
+          <input type="number" step="0.5" min="3" data-k="h" title="Depth (in)"><span class="x">at</span>
+          <input type="number" step="0.5" data-k="x" title="X position (in)"><span class="x">,</span>
+          <input type="number" step="0.5" data-k="y" title="Y position (in)">
+          ${t.parts.length > 1 ? '<button class="del" title="Remove section">✕</button>' : ''}`;
+        row.querySelectorAll('input').forEach(inp => {
+          inp.value = p[inp.dataset.k];
+          inp.addEventListener('change', () => this.setPart(i, inp.dataset.k, parseFloat(inp.value)));
+          inp.addEventListener('focus', () => { if (this.selPart !== i) { this.selPart = i; this.editor.draw(); box.querySelectorAll('.part').forEach((r, k) => r.classList.toggle('sel', k === i)); } });
+        });
+        row.querySelector('.no').onclick = () => this.selectPart(i);
+        const del = row.querySelector('.del');
+        if (del) del.onclick = () => this.removePart(i);
+        box.appendChild(row);
+      });
+      const loose = T.disconnected(t);
+      const ft = $('tableFt');
+      ft.textContent = loose.length
+        ? `Section ${loose.map(p => '#' + (t.parts.indexOf(p) + 1)).join(', ')} doesn't touch the rest of the table.`
+        : `${T.describe(t)} · width × depth at x, y (inches)`;
+      ft.classList.toggle('bad', loose.length > 0);
     },
 
     notify(msg, kind) {
@@ -274,7 +379,7 @@
     applyProject(p, full) {
       if (!p || !p.table || !p.layout || !Array.isArray(p.layout.pieces)) throw new Error('Not a slot car layout file.');
       this.pushHistory();
-      this.state.table = { w: +p.table.w || 72, h: +p.table.h || 36 };
+      this.state.table = T.normalize(p.table);
       this.state.settings = { ...G.DEFAULT_SETTINGS, ...(p.settings || {}) };
       if (full && Array.isArray(p.inventory) && p.inventory.length) {
         this.state.inventory = clone(p.inventory);
@@ -352,9 +457,8 @@
     // ---- Panels -------------------------------------------------------------
 
     syncInputs() {
-      const t = this.state.table, st = this.state.settings;
-      $('tableW').value = t.w; $('tableH').value = t.h;
-      $('tableFt').textContent = `${E.fmtFt(t.w)} × ${E.fmtFt(t.h)}`;
+      const st = this.state.settings;
+      this.renderTableParts();
       $('maxGrade').value = st.maxGrade; $('clearance').value = st.clearance;
       $('saveName').value = this.state.name || '';
     },
@@ -510,7 +614,8 @@
       if (!result.placed.length) { this.notify('Nothing to print: the layout is empty.', 'bad'); return; }
       const t = this.state.table;
       const cv = document.createElement('canvas');
-      cv.width = 2000; cv.height = Math.round(Math.min(2000 * (t.h / t.w), 2600) + 80);
+      const tbb = T.bounds(t);
+      cv.width = 2000; cv.height = Math.round(Math.min(2000 * (tbb.h / tbb.w), 2600) + 80);
       E.drawPrint(cv, result, analysis, t);
       const bom = this.billOfMaterials();
       const bb = analysis.bbox;
@@ -526,7 +631,7 @@
           <button id="pvClose">Close</button>
         </div>
         <h1>${esc(name)}</h1>
-        <div class="meta">Tyco HO · table ${t.w}" × ${t.h}" (${E.fmtFt(t.w)} × ${E.fmtFt(t.h)}) ·
+        <div class="meta">Tyco HO · table ${esc(T.describe(t))} (${E.fmtFt(tbb.w)} × ${E.fmtFt(tbb.h)}) ·
           footprint ${(bb.maxX - bb.minX).toFixed(1)}" × ${(bb.maxY - bb.minY).toFixed(1)}" · printed ${new Date().toLocaleDateString()}</div>
         <img alt="Layout diagram">
         <div class="cols">
@@ -569,7 +674,7 @@
       out.innerHTML = '';
       btn.textContent = 'Stop';
       prog.textContent = 'Searching…';
-      const inventory = clone(this.state.inventory), table = { ...this.state.table };
+      const inventory = clone(this.state.inventory), table = clone(this.state.table);
       const allowX = $('gCross').checked;
       const hasX = inventory.some(d => d.kind === 'crossover' && d.owned > 0);
       this.gen = SlotGen.generate({
@@ -605,14 +710,12 @@
       const out = $('gResults');
       const byId = Object.fromEntries(inventory.map(d => [d.id, d]));
       for (const r of results) {
-        const res = G.computeLayout({ start: { x: 0, y: 0, h: 0 }, pieces: r.pieces }, byId);
-        const bb = G.analyze(res, { w: 1e6, h: 1e6 }).bbox;
-        const sh = { x: table.w / 2 - (bb.minX + bb.maxX) / 2, y: table.h / 2 - (bb.minY + bb.maxY) / 2 };
-        const placed = G.computeLayout({ start: { x: sh.x, y: sh.y, h: 0 }, pieces: r.pieces }, byId).placed;
+        const placed = G.computeLayout({ start: r.start, pieces: r.pieces }, byId).placed;
         const div = document.createElement('div');
         div.className = 'result';
         const cv = document.createElement('canvas');
-        cv.width = 260; cv.height = Math.max(60, Math.round(260 * table.h / table.w));
+        const tb = T.bounds(table);
+        cv.width = 260; cv.height = Math.max(60, Math.min(260, Math.round(260 * tb.h / tb.w)));
         E.drawThumb(cv, placed, table);
         div.appendChild(cv);
         const meta = document.createElement('div');
@@ -621,7 +724,7 @@
           (r.crossovers ? ' · <span class="tag">figure-8</span>' : '');
         div.appendChild(meta);
         div.title = 'Load this layout';
-        div.addEventListener('click', () => this.loadPieces(r.pieces));
+        div.addEventListener('click', () => this.loadPieces(r.pieces, r.start));
         out.appendChild(div);
       }
     },
@@ -630,16 +733,14 @@
 
     bindUI() {
       this.syncInputs();
-      const t = this.state.table, st = this.state.settings;
-      const updTable = () => {
-        t.w = Math.max(12, parseFloat($('tableW').value) || t.w);
-        t.h = Math.max(12, parseFloat($('tableH').value) || t.h);
-        this.syncInputs();
-        this.commit();
-        this.editor.fit();
-      };
-      $('tableW').addEventListener('change', updTable);
-      $('tableH').addEventListener('change', updTable);
+      const st = this.state.settings;
+      const preset = $('tablePreset');
+      for (const [k, v] of Object.entries(T.PRESETS)) {
+        const o = document.createElement('option'); o.value = k; o.textContent = v.label; preset.appendChild(o);
+      }
+      preset.addEventListener('change', () => { this.applyPreset(preset.value); preset.value = ''; });
+      $('editTable').onclick = () => this.setTableEdit(!this.tableEdit);
+      $('addPart').onclick = () => this.addPart();
       const updSettings = () => {
         const s = this.state.settings;
         s.maxGrade = Math.min(100, Math.max(1, parseFloat($('maxGrade').value) || st.maxGrade));
@@ -724,9 +825,17 @@
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.shiftKey ? this.redo() : this.undo(); e.preventDefault(); }
         else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { this.redo(); e.preventDefault(); }
         else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') { this.print(); e.preventDefault(); }
-        else if (e.key === 'Delete' || e.key === 'Backspace') { this.removeSelected(); e.preventDefault(); }
+        else if (e.key === 'Delete' || e.key === 'Backspace') {
+          if (this.tableEdit) { if (this.selPart >= 0) this.removePart(this.selPart); } else this.removeSelected();
+          e.preventDefault();
+        }
         else if (e.key === 'f' || e.key === 'F') this.flipSelected();
-        else if (e.key === 'Escape') { if ($('printView').classList.contains('open')) $('printView').classList.remove('open'); else this.select(-1); }
+        else if (e.key === 'Escape') {
+          if ($('printView').classList.contains('open')) $('printView').classList.remove('open');
+          else if (this.tableEdit) this.setTableEdit(false);
+          else this.select(-1);
+        }
+        else if (this.tableEdit) return; // track editing keys are off while editing the table
         else if (e.key === 'ArrowLeft' && n) { this.select(sel <= 0 ? n - 1 : sel - 1); e.preventDefault(); }
         else if (e.key === 'ArrowRight' && n) { this.select(sel < 0 || sel >= n - 1 ? 0 : sel + 1); e.preventDefault(); }
         else if ((e.key === 'PageUp' || e.key === 'PageDown') && sel >= 0) {

@@ -1,8 +1,35 @@
 /* Canvas rendering and mouse interaction for the layout editor. */
 (function (root) {
   'use strict';
-  const G = root.SlotGeom;
+  const G = root.SlotGeom, T = root.SlotTable;
   const DEG = G.DEG;
+
+  // Draw the table top: outer edge, surface, grid (clipped to the table) and the
+  // seams between sections. `px` is the size of one screen pixel in inches.
+  function drawTable(ctx, table, px, c) {
+    ctx.save();
+    ctx.beginPath(); T.trace(ctx, table, 'add');
+    ctx.lineWidth = 4 * px; ctx.strokeStyle = c.edge; ctx.lineJoin = 'miter'; ctx.stroke();
+    ctx.fillStyle = c.fill; ctx.fill();
+    ctx.beginPath(); T.trace(ctx, table, 'cut');
+    ctx.fillStyle = c.bg; ctx.fill(); ctx.lineWidth = 2 * px; ctx.stroke();
+    ctx.beginPath(); T.trace(ctx, table, 'add'); ctx.clip();
+    const b = T.bounds(table);
+    if (c.grid) {
+      for (const [step, col, lw] of c.grid) {
+        ctx.strokeStyle = col; ctx.lineWidth = lw * px;
+        ctx.beginPath();
+        for (let x = Math.ceil(b.minX / step) * step; x <= b.maxX; x += step) { ctx.moveTo(x, b.minY); ctx.lineTo(x, b.maxY); }
+        for (let y = Math.ceil(b.minY / step) * step; y <= b.maxY; y += step) { ctx.moveTo(b.minX, y); ctx.lineTo(b.maxX, y); }
+        ctx.stroke();
+      }
+    }
+    if (table.parts.length > 1 && c.seam) {
+      ctx.setLineDash([6 * px, 5 * px]); ctx.strokeStyle = c.seam; ctx.lineWidth = 1.5 * px;
+      ctx.beginPath(); T.trace(ctx, table, 'add'); ctx.stroke(); ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
 
   // Trace a piece's centerline (offset o to the left of travel) as a path.
   function tracePiece(ctx, p, o) {
@@ -130,9 +157,9 @@
     }
 
     fit() {
-      const t = this.app.state.table, m = 50;
-      const s = Math.max(0.5, Math.min((this.w - 2 * m) / t.w, (this.h - 2 * m) / t.h));
-      this.view = { s, ox: (this.w - t.w * s) / 2, oy: (this.h + t.h * s) / 2 };
+      const b = T.bounds(this.app.state.table), m = 50;
+      const s = Math.max(0.5, Math.min((this.w - 2 * m) / b.w, (this.h - 2 * m) / b.h));
+      this.view = { s, ox: (this.w - b.w * s) / 2 - b.minX * s, oy: (this.h + b.h * s) / 2 + b.minY * s };
       this.draw();
     }
 
@@ -159,6 +186,16 @@
     onDown(e) {
       if (e.button !== 0 && e.button !== 1) return;
       const pt = this.toWorld(e);
+      if (this.app.tableEdit) {
+        const parts = this.app.state.table.parts;
+        let hit = -1;
+        if (e.button === 0) for (let i = parts.length - 1; i >= 0; i--) if (T.PART_TYPES[parts[i].type].contains(parts[i], pt.x, pt.y)) { hit = i; break; }
+        this.drag = { mode: hit >= 0 ? 'part' : 'pan', x: e.clientX, y: e.clientY, moved: false, hit,
+          view: { ...this.view }, part: hit >= 0 ? { ...parts[hit] } : null };
+        this.canvas.style.cursor = 'grabbing';
+        e.preventDefault();
+        return;
+      }
       const hit = e.button === 0 ? this.hitTest(pt) : -1;
       this.drag = { mode: hit >= 0 ? 'move' : 'pan', x: e.clientX, y: e.clientY, moved: false, hit,
         view: { ...this.view }, start: { ...this.app.state.layout.start } };
@@ -171,9 +208,25 @@
       if (!d) return;
       const dx = e.clientX - d.x, dy = e.clientY - d.y;
       if (!d.moved && Math.hypot(dx, dy) < 4) return;
-      if (!d.moved && d.mode === 'move') this.app.pushHistory();
+      if (!d.moved && (d.mode === 'move' || d.mode === 'part')) this.app.pushHistory();
       d.moved = true;
-      if (d.mode === 'pan') {
+      if (d.mode === 'part') {
+        const p = d.part, s = this.view.s;
+        let nx = p.x + dx / s, ny = p.y - dy / s;
+        // Snap the section's edges to other sections' edges, else to whole inches.
+        const others = this.app.state.table.parts.filter((_, i) => i !== d.hit);
+        const snap = (v, size, edges) => {
+          let best = null, bd = 10 / s;
+          for (const t of edges) for (const cand of [t, t - size]) {
+            const dd = Math.abs(v - cand);
+            if (dd < bd) { bd = dd; best = cand; }
+          }
+          return best !== null ? best : Math.round(v);
+        };
+        nx = snap(nx, p.w, others.flatMap(o => [o.x, o.x + o.w]));
+        ny = snap(ny, p.h, others.flatMap(o => [o.y, o.y + o.h]));
+        this.app.movePart(d.hit, nx, ny);
+      } else if (d.mode === 'pan') {
         this.view.ox = d.view.ox + dx; this.view.oy = d.view.oy + dy;
         this.draw();
       } else {
@@ -188,6 +241,11 @@
       if (!d) return;
       this.drag = null;
       this.canvas.style.cursor = '';
+      if (d.mode === 'part' || (this.app.tableEdit && !d.moved)) {
+        if (!d.moved) this.app.selectPart(d.hit);
+        else this.app.commitTable(false);
+        return;
+      }
       if (!d.moved) this.app.select(d.hit);
       else if (d.mode === 'move') this.app.commit();
     }
@@ -211,24 +269,28 @@
       ctx.clearRect(0, 0, this.w, this.h);
       ctx.setTransform(this.dpr * view.s, 0, 0, -this.dpr * view.s, this.dpr * view.ox, this.dpr * view.oy);
 
-      // Table and grid (6" minor, 12" major).
-      ctx.fillStyle = '#2c4a33';
-      ctx.fillRect(0, 0, t.w, t.h);
-      for (let x = 0; x <= t.w; x += 6) {
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, t.h);
-        ctx.lineWidth = (x % 12 ? 0.6 : 1.2) / view.s; ctx.strokeStyle = x % 12 ? '#36573e' : '#416849'; ctx.stroke();
-      }
-      for (let y = 0; y <= t.h; y += 6) {
-        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(t.w, y);
-        ctx.lineWidth = (y % 12 ? 0.6 : 1.2) / view.s; ctx.strokeStyle = y % 12 ? '#36573e' : '#416849'; ctx.stroke();
-      }
-      ctx.lineWidth = 2 / view.s; ctx.strokeStyle = '#8fb996'; ctx.strokeRect(0, 0, t.w, t.h);
+      // Table, grid (6" minor, 12" major) and section seams.
+      drawTable(ctx, t, 1 / view.s, {
+        fill: '#2c4a33', edge: '#8fb996', bg: '#15171a', seam: '#5f8f68',
+        grid: [[6, '#36573e', 0.6], [12, '#416849', 1.2]],
+      });
+      if (app.tableEdit) ctx.globalAlpha = 0.3;
 
       const res = comp.result;
       drawTrack(ctx, res.placed, { analysis: comp.analysis });
 
+      ctx.globalAlpha = 1;
+      if (app.tableEdit) {
+        const sp = t.parts[app.selPart];
+        if (sp) {
+          ctx.beginPath(); T.PART_TYPES[sp.type].trace(ctx, sp);
+          ctx.fillStyle = 'rgba(255,210,63,.18)'; ctx.fill();
+          ctx.lineWidth = 2 / view.s; ctx.strokeStyle = '#ffd23f'; ctx.stroke();
+        }
+      }
+
       // Selection highlight.
-      const sel = res.placed.find(p => p.index === app.state.selected);
+      const sel = app.tableEdit ? null : res.placed.find(p => p.index === app.state.selected);
       if (sel) {
         ctx.globalAlpha = 0.35;
         strokePiece(ctx, sel, 0, G.TRACK.width + 0.8, '#ffd23f');
@@ -237,8 +299,8 @@
 
       // Insertion point marker: where the next piece will attach.
       const ins = app.insertionPose();
-      if (!res.closed || sel) arrow(ctx, ins, 2.2, '#ffb347');
-      if (!res.closed && res.placed.length) {
+      if (!app.tableEdit && (!res.closed || sel)) arrow(ctx, ins, 2.2, '#ffb347');
+      if (!app.tableEdit && !res.closed && res.placed.length) {
         const s = app.state.layout.start;
         ctx.beginPath(); ctx.arc(s.x, s.y, 0.8, 0, Math.PI * 2); ctx.fillStyle = '#7ddc7a'; ctx.fill();
       }
@@ -246,14 +308,28 @@
       // Dimension and height labels (screen space).
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       if (view.s > 3) drawHeights(ctx, comp.analysis, (x, y) => ({ x: view.ox + x * view.s, y: view.oy - y * view.s }));
-      ctx.fillStyle = '#8b939c'; ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText(`${t.w}" (${fmtFt(t.w)})`, view.ox + t.w * view.s / 2, view.oy - t.h * view.s - 8);
+      const tb = T.bounds(t), sx = x => view.ox + x * view.s, sy = y => view.oy - y * view.s;
+      ctx.fillStyle = '#8b939c'; ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText(`${r1(tb.w)}" (${fmtFt(tb.w)})`, sx((tb.minX + tb.maxX) / 2), sy(tb.maxY) - 8);
       ctx.save();
-      ctx.translate(view.ox - 10, view.oy - t.h * view.s / 2); ctx.rotate(-Math.PI / 2);
-      ctx.fillText(`${t.h}" (${fmtFt(t.h)})`, 0, 0);
+      ctx.translate(sx(tb.minX) - 10, sy((tb.minY + tb.maxY) / 2)); ctx.rotate(-Math.PI / 2);
+      ctx.fillText(`${r1(tb.h)}" (${fmtFt(tb.h)})`, 0, 0);
       ctx.restore();
+      if (app.tableEdit) {
+        // Size of each section, at its center.
+        ctx.font = '600 12px system-ui, sans-serif'; ctx.textBaseline = 'middle';
+        t.parts.forEach((p, i) => {
+          const b = T.PART_TYPES[p.type].bounds(p);
+          const txt = `#${i + 1}  ${T.PART_TYPES[p.type].describe(p)}`;
+          const cx = sx((b.minX + b.maxX) / 2), cy = sy((b.minY + b.maxY) / 2), w = ctx.measureText(txt).width + 10;
+          ctx.fillStyle = 'rgba(20,22,26,.85)'; ctx.fillRect(cx - w / 2, cy - 10, w, 20);
+          ctx.fillStyle = i === app.selPart ? '#ffd23f' : '#e6e6e6'; ctx.fillText(txt, cx, cy);
+        });
+      }
     }
   }
+
+  const r1 = v => Math.round(v * 10) / 10;
 
   function fmtFt(inches) {
     const ft = Math.floor(inches / 12), inch = Math.round((inches - ft * 12) * 10) / 10;
@@ -263,11 +339,12 @@
   // Render a layout thumbnail into a canvas, fitted to the table outline.
   function drawThumb(canvas, placed, table, bbox) {
     const ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height, m = 4;
-    const s = Math.min((w - 2 * m) / table.w, (h - 2 * m) / table.h);
-    const ox = (w - table.w * s) / 2, oy = (h + table.h * s) / 2;
+    const tb = T.bounds(table);
+    const s = Math.min((w - 2 * m) / tb.w, (h - 2 * m) / tb.h);
+    const ox = (w - tb.w * s) / 2 - tb.minX * s, oy = (h + tb.h * s) / 2 + tb.minY * s;
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, w, h);
     ctx.setTransform(s, 0, 0, -s, ox, oy);
-    ctx.fillStyle = '#2c4a33'; ctx.fillRect(0, 0, table.w, table.h);
+    drawTable(ctx, table, 1 / s, { fill: '#2c4a33', edge: '#2c4a33', bg: '#15171a' });
     drawTrack(ctx, placed, { detail: false });
     ctx.lineWidth = 0.4;
     for (const p of placed) strokePiece(ctx, p, 0, 0.5, p.def.color || '#999');
@@ -276,16 +353,13 @@
   // Print diagram: table, track and numbered pieces, fitted to the canvas.
   function drawPrint(canvas, result, analysis, table) {
     const ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height, m = 40;
-    const s = Math.min((w - 2 * m) / table.w, (h - 2 * m) / table.h);
-    const ox = (w - table.w * s) / 2, oy = (h + table.h * s) / 2;
+    const tb = T.bounds(table);
+    const s = Math.min((w - 2 * m) / tb.w, (h - 2 * m) / tb.h);
+    const ox = (w - tb.w * s) / 2 - tb.minX * s, oy = (h + tb.h * s) / 2 + tb.minY * s;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
     ctx.setTransform(s, 0, 0, -s, ox, oy);
-    ctx.fillStyle = '#eef3ee'; ctx.fillRect(0, 0, table.w, table.h);
-    ctx.strokeStyle = '#cfdccf'; ctx.lineWidth = 1 / s;
-    for (let x = 12; x < table.w; x += 12) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, table.h); ctx.stroke(); }
-    for (let y = 12; y < table.h; y += 12) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(table.w, y); ctx.stroke(); }
-    ctx.strokeStyle = '#333'; ctx.lineWidth = 2 / s; ctx.strokeRect(0, 0, table.w, table.h);
+    drawTable(ctx, table, 1 / s, { fill: '#eef3ee', edge: '#333', bg: '#fff', seam: '#9ab39a', grid: [[12, '#cfdccf', 1]] });
     drawTrack(ctx, result.placed, { analysis });
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -307,9 +381,9 @@
     }
     drawHeights(ctx, analysis, toS, `${Math.round(fs * 0.8)}px system-ui, sans-serif`);
     ctx.fillStyle = '#333'; ctx.font = '14px system-ui, sans-serif';
-    ctx.fillText(`${table.w}" (${fmtFt(table.w)})`, ox + table.w * s / 2, oy - table.h * s - 16);
-    ctx.save(); ctx.translate(ox - 16, oy - table.h * s / 2); ctx.rotate(-Math.PI / 2);
-    ctx.fillText(`${table.h}" (${fmtFt(table.h)})`, 0, 0); ctx.restore();
+    ctx.fillText(`${r1(tb.w)}" (${fmtFt(tb.w)})`, ox + (tb.minX + tb.maxX) / 2 * s, oy - tb.maxY * s - 16);
+    ctx.save(); ctx.translate(ox + tb.minX * s - 16, oy - (tb.minY + tb.maxY) / 2 * s); ctx.rotate(-Math.PI / 2);
+    ctx.fillText(`${r1(tb.h)}" (${fmtFt(tb.h)})`, 0, 0); ctx.restore();
   }
 
   root.SlotEditor = { Editor, drawTrack, drawThumb, drawPrint, fmtFt };

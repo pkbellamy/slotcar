@@ -11,7 +11,7 @@
  * Runs in short time slices so the page stays responsive. */
 (function (root) {
   'use strict';
-  const G = root.SlotGeom;
+  const G = root.SlotGeom, T = root.SlotTable;
 
   const STEP = 1;            // sample spacing (inches) for collision/bbox checks
   const CELL = 3;            // spatial hash cell size
@@ -64,18 +64,18 @@
   }
 
   function generate(opts, cb) {
-    const table = opts.table;
+    const table = T.normalize(opts.table);
     const maxPieces = Math.max(2, opts.maxPieces | 0 || 24);
     const timeLimit = (opts.timeLimit || 8) * 1000;
     const maxKeep = 2000;
     const defs = opts.inventory.filter(d => d.owned > 0);
     const half = G.TRACK.width / 2;
-    const W = table.w - 2 * half, H = table.h - 2 * half;
+    const tb = T.bounds(table), tCorners = T.corners(table);
     const fail = msg => { setTimeout(() => cb.done({ results: [], error: msg }), 0); return { cancel() {} }; };
 
     const termIdx = defs.findIndex(d => d.terminal);
     if (opts.requireTerminal && termIdx < 0) return fail('No terminal track piece in the inventory.');
-    if (W <= 0 || H <= 0 || !defs.length) return fail('Nothing to search: check table size and inventory.');
+    if (tb.w <= G.TRACK.width || tb.h <= G.TRACK.width || !defs.length) return fail('Nothing to search: check table size and inventory.');
 
     // Moves used while wandering: straights and curves (crossovers are placed explicitly).
     const moves = [];
@@ -122,11 +122,35 @@
       return c;
     }
 
+    // The search works relative to the start pose (origin, heading 0); each restart
+    // picks a new start somewhere on the table and maps samples into table space.
+    const S = { x: 0, y: 0, h: 0, c: 1, s: 0 };
+    function pickStart() {
+      for (let k = 0; k < 400; k++) {
+        const x = tb.minX + Math.random() * tb.w, y = tb.minY + Math.random() * tb.h;
+        if (!T.fitsTrack(table, x, y, half, tCorners)) continue;
+        S.x = Math.round(x * 4) / 4; S.y = Math.round(y * 4) / 4; S.h = 90 * ((Math.random() * 4) | 0);
+        S.c = Math.round(Math.cos(S.h * G.DEG)); S.s = Math.round(Math.sin(S.h * G.DEG));
+        if (onTable(0, 0)) return true;
+      }
+      return false;
+    }
+    // Precomputed fit grid (0.25" cells, tested with a slightly larger radius so the
+    // lookup is conservative).
+    const GR = 0.25, gw = Math.ceil(tb.w / GR) + 1, gh = Math.ceil(tb.h / GR) + 1;
+    const fitGrid = new Uint8Array(gw * gh);
+    for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
+      fitGrid[j * gw + i] = T.fitsTrack(table, tb.minX + i * GR, tb.minY + j * GR, half + GR * 0.71, tCorners) ? 1 : 0;
+    }
+    const onTable = (rx, ry) => {
+      const i = Math.round((S.x + S.c * rx - S.s * ry - tb.minX) / GR), j = Math.round((S.y + S.s * rx + S.c * ry - tb.minY) / GR);
+      return i >= 0 && j >= 0 && i < gw && j < gh && fitGrid[j * gw + i] === 1;
+    };
+
     // Search state, indexed by depth.
     const D = maxPieces + 1;
     const px = new Float64Array(D), py = new Float64Array(D), ph = new Float64Array(D);
     const turn = new Float64Array(D), sLen = new Float64Array(D), sc = new Int32Array(D);
-    const bMinX = new Float64Array(D), bMaxX = new Float64Array(D), bMinY = new Float64Array(D), bMaxY = new Float64Array(D);
     const phase = new Int8Array(D), consumed = new Uint8Array(D);
     const orders = new Array(D), idx = new Int32Array(D), seq = new Array(D);
     const cap2 = D * 64;
@@ -161,6 +185,7 @@
       if (found.has(key) || found.size >= maxKeep) return;
       found.set(key, {
         pieces: s.map(m => ({ defId: defs[m.i].id, dir: m.dir })),
+        start: { x: S.x, y: S.y, h: S.h },
         length: total,
         count: s.length,
         crossovers: s.filter(m => isX[m.i]).length / 2,
@@ -177,14 +202,8 @@
       const x0 = px[d], y0 = py[d];
       const nx = x0 + r.ex, ny = y0 + r.ey, nt = turn[d] + r.dh;
 
-      // Bounding box of the centerline must fit the table (minus track half-widths).
-      let minX = bMinX[d], maxX = bMaxX[d], minY = bMinY[d], maxY = bMaxY[d];
-      for (let k = 1; k <= r.n; k++) {
-        const qx = x0 + r.xs[k], qy = y0 + r.ys[k];
-        if (qx < minX) minX = qx; if (qx > maxX) maxX = qx;
-        if (qy < minY) minY = qy; if (qy > maxY) maxY = qy;
-      }
-      if (maxX - minX > W || maxY - minY > H) return 0;
+      // The whole track width must stay on the table.
+      for (let k = 1; k <= r.n; k++) if (!onTable(x0 + r.xs[k], y0 + r.ys[k])) return 0;
 
       // Closing (only toward the start pose, in the final phase).
       const targets = targetsAt(d);
@@ -242,7 +261,6 @@
       }
       sc[d1] = w; sLen[d1] = s0 + segLen;
       px[d1] = nx; py[d1] = ny; ph[d1] = ph[d] + r.dh; turn[d1] = nt;
-      bMinX[d1] = minX; bMaxX[d1] = maxX; bMinY[d1] = minY; bMaxY[d1] = maxY;
       phase[d1] = phase[d];
       return 2;
     }
@@ -341,9 +359,9 @@
       grid = new Map();
       px[0] = py[0] = ph[0] = turn[0] = sLen[0] = 0; sc[0] = 1;
       sx[0] = 0; sy[0] = 0; ss[0] = 0; sOwn[0] = -1; gridAdd(0);
-      bMinX[0] = bMaxX[0] = bMinY[0] = bMaxY[0] = 0;
       phase[0] = 0;
       restartNodes = 0; restarts++;
+      if (!pickStart()) { depth = -1; return; }
       mode = xDefs.length && restarts % 2 === 0 ? 'x' : 'loop';
       if (mode === 'loop') {
         orders[0] = opts.requireTerminal ? [moves.findIndex(m => m.i === termIdx)] : shuffle(moves.map((_, k) => k));

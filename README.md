@@ -11,7 +11,10 @@ the folder with any static server, e.g. `python3 -m http.server`.
 
 ## Features
 
-- **Table size**: width × depth in inches; pieces hanging off the table turn red.
+- **Table shape**: one or more rectangular sections (presets for rectangle,
+  door, 4×8 sheet, L, U and T). Edit sizes and positions as numbers, or click
+  "Edit on canvas" and drag sections; their edges snap together. Pieces hanging
+  off the table (including across an inside corner) turn red.
 - **Inventory**: quantity owned for each piece, live "used / owned" counts, and
   custom straights or curves (any length, radius, angle).
 - **Crossovers**: 90° and 45° crossover pieces. Pass through a crossover twice
@@ -48,6 +51,8 @@ straights cannot make, so figure-8s are rarer with the default parts.
 
 ## Code layout
 
+- `js/table.js`: table shape (parts with a type and add/cut op; rectangles today,
+  ready for cut-outs, angled and curved parts)
 - `js/geometry.js`: piece placement, sampling, closure/fit/overlap analysis
 - `js/catalog.js`: default Tyco inventory
 - `js/generator.js`: randomized DFS layout search (loops and figure-8s) with a closing-tail lookup table

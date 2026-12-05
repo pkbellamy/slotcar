@@ -135,8 +135,10 @@
 
   // Off-table pieces, overlaps (allowing paired crossovers and bridges with enough
   // clearance), grade problems, unpaired crossovers, support piers and bounding box.
+  // `table` is a SlotTable table (or null to skip the table checks).
   function analyze(result, table, settings) {
     settings = settings || DEFAULT_SETTINGS;
+    const T = root.SlotTable;
     const half = TRACK.width / 2, step = 1;
     const off = new Set(), overlap = new Set(), steep = new Set(), unlevel = new Set(), unpaired = new Set();
     const bbox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
@@ -149,7 +151,7 @@
         for (const q of samples(p.pose, p.def, p.dir, step, o)) {
           bbox.minX = Math.min(bbox.minX, q.x); bbox.maxX = Math.max(bbox.maxX, q.x);
           bbox.minY = Math.min(bbox.minY, q.y); bbox.maxY = Math.max(bbox.maxY, q.y);
-          if (q.x < -0.01 || q.y < -0.01 || q.x > table.w + 0.01 || q.y > table.h + 0.01) off.add(p.index);
+          if (table && !T.contains(table, q.x, q.y)) off.add(p.index);
         }
       }
       const n = sampleCount(p.def, step), L = pieceLength(p.def);
@@ -164,6 +166,13 @@
           const q = byIndex[p.partner];
           if (Math.abs(p.z1 - p.z0) > 0.01 || Math.abs(q.z0 - p.z0) > 0.01 || Math.abs(q.z1 - p.z1) > 0.01) unlevel.add(p.index);
         }
+      }
+    }
+
+    // Track clipping an inside corner of the table outline.
+    if (table) {
+      for (const c of T.corners(table)) {
+        for (const p of result.placed) if (!off.has(p.index) && distanceTo(p, c) < half - 0.01) off.add(p.index);
       }
     }
 

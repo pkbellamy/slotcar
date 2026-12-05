@@ -16,9 +16,13 @@
       <section>
         <h2>Table</h2>
         <div class="row">
-          <label>Width <input id="tableW" type="number" min="12" step="1"> in</label>
-          <label>Depth <input id="tableH" type="number" min="12" step="1"> in</label>
+          <select id="tablePreset" title="Replace the table with a preset shape">
+            <option value="">Start from a preset…</option>
+          </select>
+          <button id="editTable" title="Drag table sections on the canvas; edges snap together">Edit on canvas</button>
         </div>
+        <div id="tableParts"></div>
+        <button id="addPart" class="link">+ Add section</button>
         <p class="hint" id="tableFt"></p>
         <h2 class="sub">Bridges</h2>
         <div class="row">
@@ -105,6 +109,7 @@
   </main>
   <div id="printView"></div>
   <div id="toast" role="status" aria-live="polite"></div>
+  <script src="js/table.js"></script>
   <script src="js/geometry.js"></script>
   <script src="js/catalog.js"></script>
   <script src="js/generator.js"></script>

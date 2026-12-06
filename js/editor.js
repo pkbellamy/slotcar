@@ -34,7 +34,7 @@
   // Trace a piece's centerline (offset o to the left of travel) as a path.
   function tracePiece(ctx, p, o) {
     const a = G.pointAt(p.pose, p.def, p.dir, 0, o);
-    if (p.def.kind === 'straight') {
+    if (!G.isCurve(p.def)) { // straights and crossover passes
       const b = G.pointAt(p.pose, p.def, p.dir, 1, o);
       ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
     } else {
@@ -187,6 +187,12 @@
     onDown(e) {
       if (e.button !== 0 && e.button !== 1) return;
       const pt = this.toWorld(e);
+      if (this.app.pickingTerm && e.button === 0) {
+        if (T.contains(this.app.state.table, pt.x, pt.y)) this.app.setTermPoint(pt);
+        else this.app.notify && this.app.notify('Pick a point on the table.', 'bad');
+        e.preventDefault();
+        return;
+      }
       if (this.app.tableEdit) {
         const parts = this.app.state.table.parts;
         let hit = -1;
@@ -276,6 +282,27 @@
         grid: [[6, '#36573e', 0.6], [12, '#416849', 1.2]],
       });
       if (app.tableEdit) ctx.globalAlpha = 0.3;
+
+      // Where the layout finder should put the terminal track.
+      const tov = app.terminalOverlay && app.terminalOverlay();
+      if (tov && !app.tableEdit) {
+        ctx.save();
+        const band = G.TRACK.width + tov.within;
+        if (tov.mode === 'point') {
+          ctx.beginPath(); ctx.arc(tov.point.x, tov.point.y, Math.max(tov.within, 0.6), 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(255,210,63,.15)'; ctx.fill();
+          ctx.setLineDash([1, 0.8]); ctx.lineWidth = 0.25; ctx.strokeStyle = '#ffd23f'; ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.beginPath(); ctx.arc(tov.point.x, tov.point.y, 0.7, 0, Math.PI * 2); ctx.fillStyle = '#ffd23f'; ctx.fill();
+        } else {
+          ctx.fillStyle = 'rgba(255,210,63,.16)';
+          for (const ed of tov.edges) {
+            const xs = [ed.x0, ed.x1, ed.x1 - ed.nx * band, ed.x0 - ed.nx * band], ys = [ed.y0, ed.y1, ed.y1 - ed.ny * band, ed.y0 - ed.ny * band];
+            ctx.fillRect(Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+          }
+        }
+        ctx.restore();
+      }
 
       const res = comp.result;
       drawTrack(ctx, res.placed, { analysis: comp.analysis });

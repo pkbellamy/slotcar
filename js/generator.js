@@ -79,7 +79,9 @@
     let best = 0;
     const timeLimit = (opts.timeLimit || 8) * 1000;
     const maxKeep = 2000;
-    const defs = opts.inventory.filter(d => d.owned > 0);
+    // One terminal per track (pair of lanes): spare terminals are not used as straights.
+    const nTracks = Math.max(1, Math.min(4, Math.round((opts.lanes || 2) / 2)));
+    const defs = opts.inventory.filter(d => d.owned > 0).map(d => (d.terminal ? { ...d, owned: Math.min(d.owned, nTracks) } : d));
     const half = G.TRACK.width / 2;
     const tb = T.bounds(table), tCorners = T.corners(table);
     // Bridges: at most one per table section; the lower track stays on the table and
@@ -97,16 +99,43 @@
       if (d <= rampLen - EASE) return H - (gr / 2) * EASE - gr * (d - EASE);
       return (rampLen - d) * (gr / 2);
     };
+    // Terminal placement: { mode: 'edge'|'point', side, point: {x, y}, within } (inches).
+    const tpo = opts.terminalAt;
+    const placeTerm = !!(opts.requireTerminal && tpo && (tpo.mode === 'point' ? tpo.point : tpo.mode === 'edge' && tpo.side));
+    const termEdges = placeTerm && tpo.mode === 'edge'
+      ? T.edges(table, tpo.side).map(e => ({ ...e, len: Math.hypot(e.x1 - e.x0, e.y1 - e.y0) })) : [];
+    // Is a terminal on some track centered near the chosen edge (running along it) or point?
+    function terminalPlaced(pieces, start) {
+      const N = Math.max(0, +tpo.within || 0), tol = 0.35;
+      const res = G.computeAll({ start, pieces }, byId, K * 2);
+      for (const p of res.placed) {
+        if (!p.def.terminal) continue;
+        const c = G.pointAt(p.pose, p.def, p.dir, 0.5, 0);
+        if (tpo.mode === 'point') {
+          if (Math.hypot(c.x - tpo.point.x, c.y - tpo.point.y) <= N + tol) return true;
+          continue;
+        }
+        for (const e of termEdges) {
+          const ux = (e.x1 - e.x0) / e.len, uy = (e.y1 - e.y0) / e.len;
+          if (Math.abs(Math.sin(p.pose.h * G.DEG) * ux - Math.cos(p.pose.h * G.DEG) * uy) > 0.02) continue; // not along the edge
+          const along = (c.x - e.x0) * ux + (c.y - e.y0) * uy, dist = -((c.x - e.x0) * e.nx + (c.y - e.y0) * e.ny);
+          if (along >= -tol && along <= e.len + tol && dist >= half - tol && dist <= half + N + tol) return true;
+        }
+      }
+      return false;
+    }
     const fail = msg => { setTimeout(() => cb.done({ results: [], error: msg }), 0); return { cancel() {} }; };
 
     const termIdx = defs.findIndex(d => d.terminal);
     if (opts.requireTerminal && termIdx < 0) return fail('No terminal track piece in the inventory.');
+    if (placeTerm && tpo.mode === 'edge' && !termEdges.length) return fail(`The table has no ${tpo.side} edge.`);
+    if (placeTerm && tpo.mode === 'point' && !T.contains(table, tpo.point.x, tpo.point.y)) return fail('The terminal point is off the table: pick it again.');
     if (tb.w <= G.TRACK.width || tb.h <= G.TRACK.width || !defs.length) return fail('Nothing to search: check table size and inventory.');
 
     // Lanes: K parallel tracks; the search lays the inner track of a counter-clockwise
     // loop, and each move also uses the matching piece of every outer track (curves
     // 3" larger turning left, 3" smaller turning right).
-    const K = Math.max(1, Math.min(4, Math.round((opts.lanes || 2) / 2)));
+    const K = nTracks;
     function needsFor(i, dir) {
       const d = defs[i], out = {};
       for (let k = 0; k < K; k++) {
@@ -195,6 +224,7 @@
     // picks a new start somewhere on the table and maps samples into table space.
     const S = { x: 0, y: 0, h: 0, c: 1, s: 0 };
     function pickStart() {
+      if (placeTerm && mode !== 'x') return pickTermStart();
       for (let k = 0; k < 400; k++) {
         const x = tb.minX + Math.random() * tb.w, y = tb.minY + Math.random() * tb.h;
         if (!T.fitsTrack(table, x, y, half, tCorners)) continue;
@@ -204,6 +234,39 @@
       }
       return false;
     }
+    // Terminal placement: the loop starts with the terminal, so put the start where
+    // the terminal (of the outermost track) is near the chosen edge or point.
+    function pickTermStart() {
+      const tp = opts.terminalAt, N = Math.max(0, +tp.within || 0), L = lengths[termIdx];
+      const total = termEdges.reduce((a, e) => a + e.len, 0);
+      for (let k = 0; k < 400; k++) {
+        let cx, cy, h;
+        if (tp.mode === 'point') {
+          const a = Math.random() * 2 * Math.PI, r = N * Math.sqrt(Math.random());
+          cx = tp.point.x + r * Math.cos(a); cy = tp.point.y + r * Math.sin(a);
+          h = 90 * ((Math.random() * 4) | 0);
+        } else {
+          if (!total) return false;
+          let u = Math.random() * total, e = termEdges[0];
+          for (const g of termEdges) { if (u <= g.len) { e = g; break; } u -= g.len; }
+          const f = u / e.len, t = half + Math.random() * N;
+          cx = e.x0 + (e.x1 - e.x0) * f - e.nx * t; cy = e.y0 + (e.y1 - e.y0) * f - e.ny * t;
+          // Travel with the edge on the right: the outside of a counter-clockwise loop.
+          h = G.normDeg(Math.atan2(e.ny, e.nx) / G.DEG + 90);
+          if (K === 1 && Math.random() < 0.5) h = G.normDeg(h + 180);
+        }
+        const c = Math.round(Math.cos(h * G.DEG)), s = Math.round(Math.sin(h * G.DEG));
+        // Shift from the outermost track (right of travel) to the inner one, then back
+        // to the terminal's start.
+        const off = G.TRACK.width * (K - 1);
+        const x = cx - s * off - c * (L / 2), y = cy + c * off - s * (L / 2);
+        if (!T.fitsTrack(table, x, y, half, tCorners)) continue;
+        S.x = Math.round(x * 4) / 4; S.y = Math.round(y * 4) / 4; S.h = h; S.c = c; S.s = s;
+        if (onTable(0, 0)) return true;
+      }
+      return false;
+    }
+
     // Precomputed fit grid (0.25" cells, tested with a slightly larger radius so the
     // lookup is conservative).
     const GR = 0.25, gw = Math.ceil(tb.w / GR) + 1, gh = Math.ceil(tb.h / GR) + 1;
@@ -258,6 +321,7 @@
     function record(d, lastMove, total) {
       const s = seq.slice(0, d).concat([lastMove]);
       if (opts.requireTerminal && !s.some(m => m.i === termIdx)) return;
+      if (placeTerm && !terminalPlaced(s.map(m => ({ defId: defs[m.i].id, dir: m.dir })), { x: S.x, y: S.y, h: S.h })) return;
       const pairs = s.filter(m => isX[m.i]).length / 2, count = s.length - pairs;
       if (count < minPieces || count > maxPieces) return;
       const score = goal === 'count' ? count : total;
@@ -489,8 +553,8 @@
       sx[0] = 0; sy[0] = 0; ss[0] = 0; sOwn[0] = -1; gridAdd(0);
       phase[0] = 0; crN[0] = 0;
       restartNodes = 0; restarts++;
-      if (!pickStart()) { depth = -1; return; }
       mode = modeCycle[restarts % modeCycle.length];
+      if (!pickStart()) { depth = -1; return; }
       maxChain = maxPieces + (mode === 'x' ? 1 : 0);
       if (mode !== 'x') {
         orders[0] = opts.requireTerminal ? [moves.findIndex(m => m.i === termIdx)] : orderMoves();
@@ -720,7 +784,8 @@
         growSteps++;
         const seq = pieces.map(p => ({ i: idx0[p.defId], dir: p.dir }));
         const sc = goal === 'count' ? ev.count : ev.res.base.length;
-        const stored = (opts.requireTerminal ? seq.some(m => m.i === termIdx) : true) && addResult(seq, ev.res.base.length, { ...cur.start }, ev);
+        const stored = (opts.requireTerminal ? seq.some(m => m.i === termIdx) : true) &&
+          (!placeTerm || terminalPlaced(pieces, cur.start)) && addResult(seq, ev.res.base.length, { ...cur.start }, ev);
         if (stored && sc > best) best = sc;
         return true;
       }

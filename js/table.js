@@ -12,6 +12,11 @@
       contains: (p, x, y) => x >= p.x - 1e-6 && x <= p.x + p.w + 1e-6 && y >= p.y - 1e-6 && y <= p.y + p.h + 1e-6,
       bounds: p => ({ minX: p.x, minY: p.y, maxX: p.x + p.w, maxY: p.y + p.h }),
       corners: p => [[p.x, p.y], [p.x + p.w, p.y], [p.x + p.w, p.y + p.h], [p.x, p.y + p.h]],
+      // Straight sides with their outward normals: [x0, y0, x1, y1, nx, ny].
+      sides: p => [
+        [p.x, p.y, p.x + p.w, p.y, 0, -1], [p.x + p.w, p.y, p.x + p.w, p.y + p.h, 1, 0],
+        [p.x + p.w, p.y + p.h, p.x, p.y + p.h, 0, 1], [p.x, p.y + p.h, p.x, p.y, -1, 0],
+      ],
       trace: (ctx, p) => ctx.rect(p.x, p.y, p.w, p.h),
       describe: p => `${r1(p.w)}" × ${r1(p.h)}"`,
     },
@@ -87,6 +92,34 @@
     return out;
   }
 
+  // Outer edges of the table facing one way ('bottom', 'top', 'left', 'right'), as
+  // straight segments { x0, y0, x1, y1, nx, ny } with the outward normal (the parts
+  // of section sides that are inside the table or shared between sections are left out).
+  const SIDE_NORMALS = { bottom: [0, -1], top: [0, 1], left: [-1, 0], right: [1, 0] };
+  function edges(t, side) {
+    const want = SIDE_NORMALS[side], out = [], step = 0.5, e = 0.05;
+    for (const p of adds(t)) {
+      const sides = PART_TYPES[p.type].sides ? PART_TYPES[p.type].sides(p) : [];
+      for (const [x0, y0, x1, y1, nx, ny] of sides) {
+        if (want && (Math.abs(nx - want[0]) > 1e-6 || Math.abs(ny - want[1]) > 1e-6)) continue;
+        const L = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.ceil(L / step));
+        let run = null;
+        for (let k = 0; k <= n; k++) {
+          const f = k / n, x = x0 + (x1 - x0) * f, y = y0 + (y1 - y0) * f;
+          // Sample just inside the corners so they don't count as outside.
+          const g = Math.min(Math.max(f, e / L), 1 - e / L), sx = x0 + (x1 - x0) * g, sy = y0 + (y1 - y0) * g;
+          const outer = !contains(t, sx + nx * e, sy + ny * e) && contains(t, sx - nx * e, sy - ny * e);
+          if (outer) { if (!run) run = { x0: x, y0: y }; run.x1 = x; run.y1 = y; }
+          if ((!outer || k === n) && run) {
+            if (Math.hypot(run.x1 - run.x0, run.y1 - run.y0) > 0.01) out.push({ ...run, nx, ny });
+            run = null;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
   // Does a disc of radius r around (x, y) lie on the table? Exact for outlines made of
   // axis-aligned edges: test the four axis points and the inside corners.
   function fitsTrack(t, x, y, r, cornerList) {
@@ -123,5 +156,5 @@
     return n === 1 ? `${r1(b.w)}" × ${r1(b.h)}"` : `${r1(b.w)}" × ${r1(b.h)}" overall, ${n} sections`;
   }
 
-  root.SlotTable = { PART_TYPES, PRESETS, rect, fromPreset, normalize, contains, bounds, corners, fitsTrack, trace, disconnected, describe };
+  root.SlotTable = { PART_TYPES, PRESETS, rect, fromPreset, normalize, contains, bounds, corners, edges, fitsTrack, trace, disconnected, describe };
 })(typeof window !== 'undefined' ? window : globalThis);

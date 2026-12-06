@@ -458,6 +458,44 @@
 
     // ---- Panels -------------------------------------------------------------
 
+    // ---- Terminal placement (layout finder) ------------------------------------
+
+    // { mode: 'edge', side, within } or { mode: 'point', point, within }, or null for anywhere.
+    terminalTarget() {
+      const at = $('gTermAt').value, within = Math.max(0, parseFloat($('gTermWithin').value) || 0);
+      if (at === 'point') {
+        const m = /^(-?[\d.]+),(-?[\d.]+)$/.exec($('gTermPoint').value);
+        return m ? { mode: 'point', point: { x: +m[1], y: +m[2] }, within } : null;
+      }
+      return at === 'any' ? null : { mode: 'edge', side: at, within };
+    },
+    setTermPoint(pt) {
+      const q = v => Math.round(v * 2) / 2;
+      $('gTermPoint').value = `${q(pt.x)},${q(pt.y)}`;
+      this.pickingTerm = false;
+      this.syncTermUI();
+      this.saveGen && this.saveGen();
+    },
+    syncTermUI() {
+      const on = $('gTerm').checked, at = $('gTermAt').value;
+      $('gTermAtRow').style.display = on ? '' : 'none';
+      $('gTermWithinLabel').style.display = at === 'any' ? 'none' : '';
+      $('gTermPickRow').style.display = on && at === 'point' ? '' : 'none';
+      if (at !== 'point') this.pickingTerm = false;
+      const t = this.terminalTarget();
+      $('gTermPick').textContent = this.pickingTerm ? 'Click the table… (cancel)' : t && t.mode === 'point' ? 'Pick again' : 'Pick point on table';
+      $('gTermPick').classList.toggle('primary', !!this.pickingTerm);
+      $('gTermPointTxt').textContent = t && t.mode === 'point' ? `at ${t.point.x}", ${t.point.y}"` : 'no point picked yet';
+      if (this.editor) { this.editor.canvas.style.cursor = this.pickingTerm ? 'crosshair' : ''; this.editor.draw(); }
+    },
+    // What to show on the table: the chosen edge band or point circle (finder option).
+    terminalOverlay() {
+      if (!$('gTerm') || !$('gTerm').checked) return null;
+      const t = this.terminalTarget();
+      if (!t) return null;
+      return t.mode === 'point' ? t : { ...t, edges: T.edges(T.normalize(this.state.table), t.side) };
+    },
+
     // Bridges allowed in the layout finder: at most one per table section.
     clampBridges() {
       const n = Math.max(1, T.normalize(this.state.table).parts.filter(p => p.op !== 'cut').length);
@@ -563,6 +601,8 @@
       if (short.length) out.push(['bad', 'Need more: ' + short.map(d => `${this.computed.used[d.id] - d.owned}× ${d.name}`).join(', ')]);
       const virt = Object.values(result.virtualDefs || {}).filter(d => this.computed.used[d.id]);
       if (virt.length) out.push(['bad', 'Outer tracks need curves not in the inventory: ' + virt.map(d => `${this.computed.used[d.id]}× ${d.name}`).join(', ')]);
+      const nTerm = result.placed.filter(p => p.def.terminal).length, tracks = this.lanes() / 2;
+      if (nTerm > tracks) out.push(['warn', `${nTerm} terminal tracks for ${tracks} pair(s) of lanes: wire only one per pair (the others act as plain straights)`]);
       const tight = result.placed.some(p => p.track && p.def.radius <= G.TRACK.width / 2 + 0.01);
       if (tight) out.push(['bad', 'A reverse bend is too tight for the outer tracks (curve radius would be under 1.5")']);
       return out;
@@ -718,6 +758,7 @@
         lanes: this.lanes(),
         timeLimit: parseFloat($('gTime').value) || 8,
         requireTerminal: $('gTerm').checked,
+        terminalAt: $('gTerm').checked ? this.terminalTarget() : null,
         allowCrossovers: allowX,
         maxBridges: this.clampBridges(),
         maxGrade: this.state.settings.maxGrade,
@@ -880,7 +921,7 @@
         length: 'Uses as much track length as it can; shorter layouts are skipped as longer ones turn up.',
       };
       // Remember the generator options between visits.
-      const gIds = ['gGoal', 'gTime', 'gMin', 'gMax', 'gTerm', 'gCross', 'gBridges'];
+      const gIds = ['gGoal', 'gTime', 'gMin', 'gMax', 'gTerm', 'gCross', 'gBridges', 'gTermAt', 'gTermWithin', 'gTermPoint'];
       try {
         const g = JSON.parse(localStorage.getItem('slotcar-designer-gen') || '{}');
         for (const id of gIds) if (id in g) { if ($(id).type === 'checkbox') $(id).checked = g[id]; else $(id).value = g[id]; }
@@ -891,6 +932,10 @@
       };
       gIds.forEach(id => $(id).addEventListener('change', saveGen));
       $('gBridges').addEventListener('change', () => { this.clampBridges(); saveGen(); });
+      this.saveGen = saveGen;
+      for (const id of ['gTerm', 'gTermAt', 'gTermWithin']) $(id).addEventListener('change', () => this.syncTermUI());
+      $('gTermPick').onclick = () => { this.pickingTerm = !this.pickingTerm; this.syncTermUI(); };
+      this.syncTermUI();
       this.clampBridges();
       $('gGoalHint').textContent = hints[$('gGoal').value];
 

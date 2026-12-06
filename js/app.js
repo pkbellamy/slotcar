@@ -786,7 +786,8 @@
           let msg = r.results.length
             ? `${loops.length} loop(s), ${eights.length} figure-8(s)${r.maxBridges ? ` and ${bridged.length} layout(s) with bridges` : ''} found${what}. ` +
               `Click one to load it (undo restores your layout).`
-            : `No closed layouts found${minP ? ` with at least ${minP} pieces` : ''}. Try a lower minimum, a bigger table, a longer search, or unchecking the terminal requirement.`;
+            : `No closed layouts found${minP ? ` with at least ${minP} pieces` : ''}. Try a lower minimum, a bigger table, a longer search, or unchecking the terminal requirement.` +
+              (this.terminalTarget() && $('gTerm').checked ? ' A terminal close to a corner or another edge leaves little room: try a larger "within" distance or another spot.' : '');
           if (goal !== 'any' && r.results.length) msg += ' Longer searches usually find bigger layouts.';
           if (lanes > 2) msg += ` Planned for ${lanes / 2} parallel tracks; figure-8s are skipped with more than 2 lanes.`;
           if (goal === 'any' && allowX && hasX && eights.length < 3) {

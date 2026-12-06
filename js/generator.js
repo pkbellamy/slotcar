@@ -101,12 +101,14 @@
     };
     // Terminal placement: { mode: 'edge'|'point', side, point: {x, y}, within } (inches).
     const tpo = opts.terminalAt;
+    // At least 1/2": the track needs a hair of room to sit fully on the table.
+    const termWithin = Math.max(0.5, tpo ? +tpo.within || 0 : 0);
     const placeTerm = !!(opts.requireTerminal && tpo && (tpo.mode === 'point' ? tpo.point : tpo.mode === 'edge' && tpo.side));
     const termEdges = placeTerm && tpo.mode === 'edge'
       ? T.edges(table, tpo.side).map(e => ({ ...e, len: Math.hypot(e.x1 - e.x0, e.y1 - e.y0) })) : [];
     // Is a terminal on some track centered near the chosen edge (running along it) or point?
     function terminalPlaced(pieces, start) {
-      const N = Math.max(0, +tpo.within || 0), tol = 0.35;
+      const N = termWithin, tol = 0.35;
       const res = G.computeAll({ start, pieces }, byId, K * 2);
       for (const p of res.placed) {
         if (!p.def.terminal) continue;
@@ -237,7 +239,7 @@
     // Terminal placement: the loop starts with the terminal, so put the start where
     // the terminal (of the outermost track) is near the chosen edge or point.
     function pickTermStart() {
-      const tp = opts.terminalAt, N = Math.max(0, +tp.within || 0), L = lengths[termIdx];
+      const tp = opts.terminalAt, N = termWithin, L = lengths[termIdx];
       const total = termEdges.reduce((a, e) => a + e.len, 0);
       for (let k = 0; k < 400; k++) {
         let cx, cy, h;
@@ -249,7 +251,7 @@
           if (!total) return false;
           let u = Math.random() * total, e = termEdges[0];
           for (const g of termEdges) { if (u <= g.len) { e = g; break; } u -= g.len; }
-          const f = u / e.len, t = half + Math.random() * N;
+          const f = u / e.len, t = half + 0.2 + Math.random() * (N - 0.2);
           cx = e.x0 + (e.x1 - e.x0) * f - e.nx * t; cy = e.y0 + (e.y1 - e.y0) * f - e.ny * t;
           // Travel with the edge on the right: the outside of a counter-clockwise loop.
           h = G.normDeg(Math.atan2(e.ny, e.nx) / G.DEG + 90);

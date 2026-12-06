@@ -4,6 +4,9 @@ A browser-based designer for slot car layouts. Tell it how big your table is and
 which track pieces you own, then build a layout by hand or let it suggest loops
 that fit. Defaults target **Tyco HO** track.
 
+For where the project started, where it stands and how it got here, see
+[docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.md).
+
 ## Running
 
 No build step: open `index.html` in a browser (works from `file://`), or serve

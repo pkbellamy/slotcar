@@ -65,6 +65,14 @@ the folder with any static server, e.g. `python3 -m http.server`.
   to buy, support piers), lane lengths and design checks.
 - The working state is autosaved in the browser's local storage.
 
+- **3D view**: the 2D | 3D switch on the toolbar shows the layout in 3D (view
+  only; switch back to 2D to edit). The table, track (rails, slots, colored
+  edges), bridges at true height and support piers are drawn with shadows;
+  problem pieces are tinted as in 2D. **Orbit**: drag to rotate, right-drag or
+  Shift-drag to pan, scroll to zoom, Reset view to start over. **Ride**: the
+  camera travels a chosen lane at car height; play/pause, a speed slider (or
+  scroll), drag to look around, double-click to look ahead again.
+
 ## Track geometry
 
 Default Tyco HO pieces (centerline, inches): terminal 9" straight; 15", 9", 6"
@@ -84,4 +92,6 @@ straights cannot make, so figure-8s are rarer with the default parts.
 - `js/catalog.js`: default Tyco inventory
 - `js/generator.js`: randomized DFS layout search (loops, figure-8s and bridged loops) with a closing-tail lookup table
 - `js/editor.js`: canvas rendering and mouse interaction
+- `js/view3d.js`: 3D view (orbit camera and ride-along) built with Three.js
+- `js/vendor/three.min.js`: Three.js r159 (MIT licence, see `js/vendor/three.LICENSE.txt`), bundled so the app works offline and from a file
 - `js/app.js`: state, panels, undo, persistence

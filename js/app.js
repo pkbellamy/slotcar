@@ -75,6 +75,7 @@
       this.renderStatus();
       this.renderSelection();
       this.editor.draw();
+      if (this.view3d && this.view3d.active) this.view3d.rebuild();
       $('undo').disabled = !this.history.length;
       $('redo').disabled = !this.future.length;
     },
@@ -459,6 +460,44 @@
     },
 
     // ---- Panels -------------------------------------------------------------
+
+    // ---- 3D view ------------------------------------------------------------------
+
+    bindView3d() {
+      $('view2d').onclick = () => this.setView3d(false);
+      $('view3d').onclick = () => this.setView3d(true);
+      $('v3dOrbit').onclick = () => { this.view3d.setMode('orbit'); this.syncView3dUI(); };
+      $('v3dRide').onclick = () => { this.view3d.setMode('ride'); this.syncView3dUI(); };
+      $('v3dReset').onclick = () => { this.view3d.resetView(); this.syncView3dUI(); };
+      $('v3dPlay').onclick = () => { this.view3d.ride.playing = !this.view3d.ride.playing; this.syncView3dUI(); };
+      $('v3dLane').onchange = e => { this.view3d.ride.lane = +e.target.value; this.view3d.buildRidePath(); this.view3d.dirty = true; };
+      $('v3dSpeed').oninput = e => { this.view3d.ride.speed = +e.target.value; this.syncView3dUI(); };
+    },
+    setView3d(on) {
+      if (on && !this.view3d) this.view3d = new SlotView3D.View3D($('canvasWrap'), this);
+      if (on && !this.view3d.show(true)) { this.notify('The 3D view needs WebGL, which this browser has turned off.', 'bad'); return; }
+      if (!on && this.view3d) this.view3d.show(false);
+      this.is3d = on;
+      $('canvas').style.display = on ? 'none' : '';
+      $('v3dBar').hidden = !on; $('hint3d').hidden = !on; $('hint2d').hidden = on;
+      $('view2d').classList.toggle('on', !on); $('view3d').classList.toggle('on', on);
+      if (on) this.syncView3dUI(); else this.editor.resize(true);
+    },
+    syncView3dUI() {
+      const v = this.view3d;
+      if (!v || !this.is3d) return;
+      const ride = v.mode === 'ride', canRide = !!v.ride.path;
+      $('v3dOrbit').classList.toggle('on', !ride); $('v3dRide').classList.toggle('on', ride);
+      $('v3dRide').disabled = !canRide;
+      $('v3dRide').title = canRide ? 'Ride along a lane at car height' : 'Add some track to ride along';
+      $('v3dRideCtl').style.display = ride ? '' : 'none';
+      const sel = $('v3dLane'), n = v.laneCount();
+      if (sel.options.length !== n) sel.innerHTML = Array.from({ length: n }, (_, i) => `<option value="${i}">${i + 1}</option>`).join('');
+      sel.value = String(v.ride.lane);
+      $('v3dPlay').textContent = v.ride.playing ? '⏸ Pause' : '▶ Play';
+      $('v3dSpeed').value = Math.round(v.ride.speed);
+      $('v3dSpeedTxt').textContent = `${(v.ride.speed / 12).toFixed(1)} ft/s`;
+    },
 
     // ---- Terminal placement (layout finder) ------------------------------------
 
@@ -943,6 +982,7 @@
       };
 
       $('gRun').onclick = () => this.runGenerator();
+      this.bindView3d();
       const hints = {
         any: 'A wide mix of layouts, longest first.',
         count: 'Uses as many of your pieces as it can; smaller layouts are skipped as bigger ones turn up.',

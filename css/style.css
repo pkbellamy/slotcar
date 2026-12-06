@@ -135,3 +135,17 @@ input[type=text] { background: #15171a; color: #e6e6e6; border: 1px solid #3a3e4
 #selection .bad { color: #ff7a7a; }
 #selection .ok { color: #7ddc7a; }
 #selection table.tracks .nw { white-space: nowrap; }
+
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; }
+.seg button:first-child { border-radius: 4px 0 0 4px; }
+.seg button:last-child { border-radius: 0 4px 4px 0; border-left: none; }
+.seg button.on { background: #2f6fd6; border-color: #2f6fd6; color: #fff; }
+#v3dBar { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  pointer-events: none; z-index: 2; }
+#v3dBar > *, #v3dRideCtl > * { pointer-events: auto; }
+#v3dBar[hidden] { display: none; }
+#v3dRideCtl { display: inline-flex; gap: 8px; align-items: center; background: rgba(20,22,26,.8); padding: 3px 8px; border-radius: 4px; }
+#v3dRideCtl input[type=range] { width: 110px; vertical-align: middle; }
+#canvas3d { cursor: grab; }
+#canvas3d:active { cursor: grabbing; }

@@ -86,6 +86,7 @@
       let band = z > 0.01 ? '#4a4f57' : '#3a3d42';
       if (an) {
         if (an.off.has(p.index) || an.overlap.has(p.index)) band = '#7a2e2e';
+        else if (an.missing && an.missing.has(p.index) && (p.def.virtual || p.def.radius <= G.TRACK.width / 2)) band = '#7a2e5a';
         else if (an.steep.has(p.index) || an.unlevel.has(p.index)) band = '#80561c';
         else if (an.unpaired.has(p.index)) band = '#5d4a73';
       }
@@ -290,10 +291,11 @@
       }
 
       // Selection highlight.
-      const sel = app.tableEdit ? null : res.placed.find(p => p.index === app.state.selected);
+      const sels = app.tableEdit ? [] : res.placed.filter(p => p.index === app.state.selected);
+      const sel = sels[0];
       if (sel) {
         ctx.globalAlpha = 0.35;
-        strokePiece(ctx, sel, 0, G.TRACK.width + 0.8, '#ffd23f');
+        for (const q of sels) strokePiece(ctx, q, 0, G.TRACK.width + 0.8, '#ffd23f');
         ctx.globalAlpha = 1;
       }
 
@@ -368,9 +370,11 @@
     ctx.font = `bold ${fs}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     const boxes = [];
     for (const p of result.placed) {
-      if (p.partner >= 0 && p.partner < p.index) continue;
+      if (p.track) continue; // numbers go on the designed (inner) track only
+      const pi = p.partner >= 0 && p.partner < 100000 ? p.partner : -1;
+      if (pi >= 0 && pi < p.index) continue;
       const q = G.pointAt(p.pose, p.def, p.dir, 0.5, 0), c = toS(q.x, q.y);
-      const label = p.partner >= 0 ? `${p.index + 1}/${p.partner + 1}` : `${p.index + 1}`;
+      const label = pi >= 0 ? `${p.index + 1}/${pi + 1}` : `${p.index + 1}`;
       const tw = ctx.measureText(label).width + 8;
       // Nudge labels that would cover an earlier one (e.g. where track crosses).
       for (let k = 0; k < 6 && boxes.some(b => Math.abs(b.x - c.x) < (b.w + tw) / 2 && Math.abs(b.y - c.y) < fs * 1.3); k++) c.y += fs * 1.4;

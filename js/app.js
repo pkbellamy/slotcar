@@ -60,9 +60,11 @@
     },
     defsById() { return Object.fromEntries(this.state.inventory.map(d => [d.id, d])); },
 
+    lanes() { return [2, 4, 6, 8].includes(+this.state.settings.lanes) ? +this.state.settings.lanes : 2; },
     recompute() {
-      const result = G.computeLayout(this.state.layout, this.defsById());
+      const result = G.computeAll(this.state.layout, this.defsById(), this.lanes());
       const analysis = G.analyze(result, this.state.table, this.state.settings);
+      analysis.missing = result.missing;
       this.computed = { result, analysis, used: result.used };
     },
 
@@ -164,7 +166,7 @@
     // sides down to the table at the maximum grade.
     makeBridge(i) {
       const pieces = this.state.layout.pieces, n = pieces.length;
-      const placed = this.computed.result.placed;
+      const placed = this.computed.result.base.placed;
       if (!pieces[i] || placed.length !== n) return;
       const closed = this.computed.result.closed;
       const H = this.state.settings.clearance, g = (this.state.settings.maxGrade / 100) * 0.98;
@@ -460,6 +462,11 @@
       const st = this.state.settings;
       this.renderTableParts();
       $('maxGrade').value = st.maxGrade; $('clearance').value = st.clearance;
+      const lanes = this.lanes();
+      $('lanes').value = String(lanes);
+      $('lanesHint').textContent = lanes > 2 ? `${lanes / 2} tracks, 3" apart, outside the one you design` : '';
+      document.querySelectorAll('.perTrack').forEach(el => { el.textContent = el.textContent.replace(/ per track$/, '') + (lanes > 2 ? ' per track' : ''); });
+      $('gCross').disabled = lanes > 2;
       $('saveName').value = this.state.name || '';
     },
 
@@ -516,7 +523,8 @@
     // Parts list: needed vs owned per piece type, plus support piers by height.
     billOfMaterials() {
       const used = this.computed.used;
-      const rows = this.state.inventory.filter(d => used[d.id])
+      const virt = Object.values(this.computed.result.virtualDefs || {});
+      const rows = this.state.inventory.concat(virt).filter(d => used[d.id])
         .map(d => ({ def: d, need: used[d.id], owned: d.owned, buy: Math.max(0, used[d.id] - d.owned) }));
       const piers = {};
       for (const p of this.computed.analysis.piers) {
@@ -539,6 +547,10 @@
       if (analysis.unpaired.size) out.push(['warn', `${analysis.unpaired.size} crossover pass(es) not crossed: pass through it a second time at the crossing angle`]);
       const short = this.state.inventory.filter(d => (this.computed.used[d.id] || 0) > d.owned);
       if (short.length) out.push(['bad', 'Need more: ' + short.map(d => `${this.computed.used[d.id] - d.owned}× ${d.name}`).join(', ')]);
+      const virt = Object.values(result.virtualDefs || {}).filter(d => this.computed.used[d.id]);
+      if (virt.length) out.push(['bad', 'Outer tracks need curves not in the inventory: ' + virt.map(d => `${this.computed.used[d.id]}× ${d.name}`).join(', ')]);
+      const tight = result.placed.some(p => p.track && p.def.radius <= G.TRACK.width / 2 + 0.01);
+      if (tight) out.push(['bad', 'A reverse bend is too tight for the outer tracks (curve radius would be under 1.5")']);
       return out;
     },
 
@@ -548,13 +560,15 @@
       const rows = [];
       const stat = (k, v, cls) => rows.push(`<div class="stat"><span>${k}</span><span class="${cls || ''}">${v}</span></div>`);
       const pieces = Object.values(this.computed.used).reduce((a, b) => a + b, 0);
-      stat('Pieces', n ? `${pieces}` + (result.pairs ? ` (${n} passes)` : '') : '0');
+      const perTrack = result.base.placed.length;
+      stat('Pieces', n ? `${pieces}` + (result.K > 1 ? ` (${perTrack} per track × ${result.K})` : result.pairs ? ` (${n} passes)` : '') : '0');
       stat('Track length', n ? `${E.fmtFt(Math.round(result.length))} (${result.length.toFixed(1)}")` : '—');
       if (n) {
-        stat('Lane 1 (left)', `${E.fmtFt(Math.round(result.laneL))} (${result.laneL.toFixed(1)}")`);
-        stat('Lane 2 (right)', `${E.fmtFt(Math.round(result.laneR))} (${result.laneR.toFixed(1)}")`);
-        const diff = result.laneL - result.laneR;
-        stat('Lane difference', Math.abs(diff) < 0.05 ? 'Equal ✓' : `${Math.abs(diff).toFixed(1)}" (lane ${diff > 0 ? 1 : 2} longer)`, Math.abs(diff) < 0.05 ? 'ok' : '');
+        // Lanes from the inside out.
+        result.lanes.forEach((L, k) => stat(`Lane ${k + 1}`, `${E.fmtFt(Math.round(L))} (${L.toFixed(1)}")`));
+        const mx = Math.max(...result.lanes), mn = Math.min(...result.lanes);
+        const diff = mx - mn, longest = result.lanes.indexOf(mx) + 1, shortest = result.lanes.indexOf(mn) + 1;
+        stat('Lane difference', diff < 0.05 ? 'Equal ✓' : `${diff.toFixed(1)}" (lane ${longest} vs ${shortest})`, diff < 0.05 ? 'ok' : '');
       }
       if (!n) stat('Loop', '—');
       else if (result.closed) stat('Loop', result.pairs ? `Closed ✓ (${result.pairs} crossing${result.pairs > 1 ? 's' : ''})` : 'Closed ✓', 'ok');
@@ -566,7 +580,8 @@
         stat('Grades', gradeBad ? `${gradeBad} problem(s)` : 'OK ✓', gradeBad ? 'bad' : 'ok');
         stat('Support piers', analysis.piers.length);
       }
-      const short = this.state.inventory.some(d => (this.computed.used[d.id] || 0) > d.owned);
+      const short = this.state.inventory.some(d => (this.computed.used[d.id] || 0) > d.owned) ||
+        Object.keys(result.virtualDefs || {}).some(id => this.computed.used[id]);
       stat('Inventory', short ? 'Short' : (n ? 'Enough ✓' : '—'), short ? 'bad' : 'ok');
       const bb = analysis.bbox;
       if (bb) stat('Footprint', `${(bb.maxX - bb.minX).toFixed(1)}" × ${(bb.maxY - bb.minY).toFixed(1)}"`);
@@ -585,10 +600,11 @@
       }
       const d = placed.def, L = G.pieceLength(d);
       const grade = (Math.abs(placed.z1 - placed.z0) / L) * 100;
-      const partner = placed.partner >= 0 ? ` · crosses #${placed.partner + 1}` : (d.kind === 'crossover' ? ' · not crossed yet' : '');
+      const pp = placed.partner;
+      const partner = pp >= 0 ? ` · crosses #${(pp % 100000) + 1}${pp >= 100000 ? ` (track ${Math.floor(pp / 100000) + 1})` : ''}` : (d.kind === 'crossover' ? ' · not crossed yet' : '');
       box.innerHTML = `<div><b>#${i + 1}</b> <span class="sel-name"></span>
           ${d.kind === 'curve' ? `<span class="hint">(${p.dir > 0 ? 'left' : 'right'})</span>` : ''}<span class="hint">${partner}</span></div>
-        <p class="hint">New pieces are inserted after this one.</p>
+        <p class="hint">New pieces are inserted after this one.${this.computed.result.K > 1 ? ` Repeated on all ${this.computed.result.K} tracks.` : ''}</p>
         <div class="btns">
           ${d.kind === 'curve' ? '<button id="selFlip">Flip (F)</button>' : ''}
           <button id="selDel" class="danger">Remove (Del)</button>
@@ -631,7 +647,7 @@
           <button id="pvClose">Close</button>
         </div>
         <h1>${esc(name)}</h1>
-        <div class="meta">Tyco HO · table ${esc(T.describe(t))} (${E.fmtFt(tbb.w)} × ${E.fmtFt(tbb.h)}) ·
+        <div class="meta">Tyco HO · ${this.lanes()} lanes · table ${esc(T.describe(t))} (${E.fmtFt(tbb.w)} × ${E.fmtFt(tbb.h)}) ·
           footprint ${(bb.maxX - bb.minX).toFixed(1)}" × ${(bb.maxY - bb.minY).toFixed(1)}" · printed ${new Date().toLocaleDateString()}</div>
         <img alt="Layout diagram">
         <div class="cols">
@@ -647,9 +663,9 @@
             <h2>Track</h2>
             <table><tbody>
               <tr><td>Pieces</td><td class="n">${bom.rows.reduce((a, r) => a + r.need, 0)}</td></tr>
+              <tr><td>Tracks</td><td class="n">${result.K} (${this.lanes()} lanes)</td></tr>
               <tr><td>Track length</td><td class="n">${fmt(result.length)}</td></tr>
-              <tr><td>Lane 1 (left)</td><td class="n">${fmt(result.laneL)}</td></tr>
-              <tr><td>Lane 2 (right)</td><td class="n">${fmt(result.laneR)}</td></tr>
+              ${result.lanes.map((L, k) => `<tr><td>Lane ${k + 1}</td><td class="n">${fmt(L)}</td></tr>`).join('')}
               <tr><td>Crossings</td><td class="n">${result.pairs}</td></tr>
               <tr><td>Max grade allowed</td><td class="n">${this.state.settings.maxGrade}%</td></tr>
             </tbody></table>
@@ -674,8 +690,8 @@
       out.innerHTML = '';
       btn.textContent = 'Stop';
       prog.textContent = 'Searching…';
-      const inventory = clone(this.state.inventory), table = clone(this.state.table);
-      const allowX = $('gCross').checked;
+      const inventory = clone(this.state.inventory), table = clone(this.state.table), lanes = this.lanes();
+      const allowX = $('gCross').checked && this.lanes() === 2;
       const goal = $('gGoal').value;
       let minP = Math.max(0, parseInt($('gMin').value, 10) || 0), maxP = Math.max(2, parseInt($('gMax').value, 10) || 24);
       if (minP > maxP) { minP = maxP; $('gMin').value = minP; }
@@ -685,6 +701,7 @@
         maxPieces: maxP,
         minPieces: minP,
         goal,
+        lanes: this.lanes(),
         timeLimit: parseFloat($('gTime').value) || 8,
         requireTerminal: $('gTerm').checked,
         allowCrossovers: allowX,
@@ -702,27 +719,28 @@
           // Maximize: the generator already returns the near-best layouts, best first.
           const shown = goal !== 'any' ? r.results.slice(0, 40)
             : eights.slice(0, 16).concat(loops.slice(0, 40 - Math.min(16, eights.length))).sort((a, b) => b.length - a.length);
-          const what = goal === 'count' ? ` with the most pieces (best ${r.best}, showing those within 2)`
+          const what = goal === 'count' ? ` with the most pieces (best ${r.best}${lanes > 2 ? ' per track' : ''}, showing those within 2)`
             : goal === 'length' ? ` with the longest track (best ${E.fmtFt(Math.round(r.best))}, showing those within 5%)` : '';
           let msg = r.results.length
-            ? `${loops.length} loop(s) and ${eights.length} figure-8(s) found${what}${r.exhausted ? ' (all possibilities searched)' : ''}. ` +
+            ? `${loops.length} loop(s) and ${eights.length} figure-8(s) found${what}. ` +
               `Click one to load it (undo restores your layout).`
             : `No closed layouts found${minP ? ` with at least ${minP} pieces` : ''}. Try a lower minimum, a bigger table, a longer search, or unchecking the terminal requirement.`;
           if (goal !== 'any' && r.results.length) msg += ' Longer searches usually find bigger layouts.';
+          if (lanes > 2) msg += ` Planned for ${lanes / 2} parallel tracks; figure-8s are skipped with more than 2 lanes.`;
           if (goal === 'any' && allowX && hasX && eights.length < 3) {
             msg += ' Few figure-8s: with 9" crossovers, figure-8s usually need a 4.5" length offset that 3"/6"/9"/15" straights can\'t make. Try a longer search, more 1/8 curves, or a custom piece that matches your track.';
           }
           prog.textContent = msg;
-          this.showResults(shown, inventory, table);
+          this.showResults(shown, inventory, table, lanes);
         },
       });
     },
 
-    showResults(results, inventory, table) {
+    showResults(results, inventory, table, lanes) {
       const out = $('gResults');
       const byId = Object.fromEntries(inventory.map(d => [d.id, d]));
       for (const r of results) {
-        const placed = G.computeLayout({ start: r.start, pieces: r.pieces }, byId).placed;
+        const placed = G.computeAll({ start: r.start, pieces: r.pieces }, byId, lanes).placed;
         const div = document.createElement('div');
         div.className = 'result';
         const cv = document.createElement('canvas');
@@ -732,7 +750,7 @@
         div.appendChild(cv);
         const meta = document.createElement('div');
         meta.className = 'meta';
-        meta.innerHTML = `${r.count - (r.crossovers || 0)} pieces · ${E.fmtFt(Math.round(r.length))}` +
+        meta.innerHTML = `${r.count - (r.crossovers || 0)} pieces${lanes > 2 ? ` × ${lanes / 2} tracks` : ''} · ${E.fmtFt(Math.round(r.length))}` +
           (r.crossovers ? ' · <span class="tag">figure-8</span>' : '');
         div.appendChild(meta);
         div.title = 'Load this layout';
@@ -761,6 +779,11 @@
         this.commit();
       };
       $('maxGrade').addEventListener('change', updSettings);
+      $('lanes').addEventListener('change', () => {
+        this.state.settings.lanes = +$('lanes').value;
+        this.syncInputs();
+        this.commit();
+      });
       $('clearance').addEventListener('change', updSettings);
 
       $('undo').onclick = () => this.undo();

@@ -23,7 +23,13 @@ the folder with any static server, e.g. `python3 -m http.server`.
   enough clearance; grades steeper than the limit are flagged, and support piers
   are counted. "Make bridge here" raises a piece and ramps both sides at the
   maximum grade.
-- **Lane lengths**: left/right lane lengths (including slopes) and their difference.
+- **Lanes**: 2, 4, 6 or 8. Each pair of lanes is one Tyco track; extra tracks run
+  3" apart outside the track you design, with the same straights (each track gets
+  its own terminal) and curves 3" larger in radius (3" smaller on reverse bends).
+  Curve sizes the inventory lacks are flagged and listed as "to buy". Fit,
+  overlap and inventory checks cover every track.
+- **Lane lengths**: every lane's length (including slopes), numbered from the
+  inside out, and the spread between the longest and shortest.
 - **Manual editor**: add pieces after the selected piece (or at the open end),
   flip curves, delete, drag to move the layout, rotate 45°, center on table,
   undo/redo, pan and zoom.
@@ -32,6 +38,9 @@ the folder with any static server, e.g. `python3 -m http.server`.
 - **Suggest layouts**: searches for distinct closed loops and figure-8s (through
   a crossover) that fit the table using only owned pieces, optionally requiring
   the terminal track. Click a result to load it; undo restores your layout.
+  With more than 2 lanes it only uses curves whose larger outer-track copies you
+  own, leaves room for the outer tracks, checks the whole multi-track layout and
+  skips figure-8s; min/max pieces then count per track.
   Options: min/max pieces (physical pieces; a crossover counts once) and a goal:
   Variety, Most pieces or Longest track. The maximize goals keep only layouts
   near the best found (within 2 pieces / 5% of length), and periodically "grow"

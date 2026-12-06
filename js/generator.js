@@ -18,7 +18,7 @@
   const POS_TOL = 0.3;       // closure position tolerance (inches)
   const ARC_GAP = 6;         // ignore collisions between points this close along the track
   const NODES_PER_RESTART = 4000;
-  const TAIL_LEN = 4, Q = 0.25;
+  const Q = 0.25;
 
   function shuffle(a) {
     for (let i = a.length - 1; i > 0; i--) {
@@ -83,15 +83,41 @@
     if (opts.requireTerminal && termIdx < 0) return fail('No terminal track piece in the inventory.');
     if (tb.w <= G.TRACK.width || tb.h <= G.TRACK.width || !defs.length) return fail('Nothing to search: check table size and inventory.');
 
+    // Lanes: K parallel tracks; the search lays the inner track of a counter-clockwise
+    // loop, and each move also uses the matching piece of every outer track (curves
+    // 3" larger turning left, 3" smaller turning right).
+    const K = Math.max(1, Math.min(4, Math.round((opts.lanes || 2) / 2)));
+    function needsFor(i, dir) {
+      const d = defs[i], out = {};
+      for (let k = 0; k < K; k++) {
+        let j = i;
+        if (d.kind === 'curve' && k) {
+          const r = d.radius + G.TRACK.width * k * dir;
+          j = defs.findIndex(c => c.kind === 'curve' && Math.abs(c.radius - r) < 0.01 && Math.abs(c.angle - d.angle) < 0.01);
+          if (j < 0 || r <= half) return null;
+        }
+        out[j] = (out[j] || 0) + 1;
+      }
+      return Object.entries(out).map(([j, n]) => [+j, n]);
+    }
+
     // Moves used while wandering: straights and curves (crossovers are placed explicitly).
     const moves = [];
     defs.forEach((d, i) => {
       if (d.kind === 'crossover') return;
-      moves.push({ i, dir: 1 });
-      if (d.kind === 'curve') moves.push({ i, dir: -1 });
+      for (const dir of d.kind === 'curve' ? [1, -1] : [1]) {
+        const needs = needsFor(i, dir);
+        if (needs) moves.push({ i, dir, needs });
+      }
     });
-    if (!moves.length) return fail('The inventory needs straights or curves.');
-    const xDefs = opts.allowCrossovers ? defs.map((d, i) => i).filter(i => defs[i].kind === 'crossover') : [];
+    if (opts.requireTerminal && defs[termIdx].owned < K) {
+      return fail(`Each track needs its own terminal: ${K * 2} lanes need ${K} terminal straights and the inventory has ${defs[termIdx].owned}. Add terminals or uncheck "Must include a terminal track".`);
+    }
+    if (!moves.length) return fail(K > 1 ? `No pieces can be repeated on ${K} parallel tracks: the outer tracks need curves 3" larger than the inner ones.` : 'The inventory needs straights or curves.');
+    // Closing tails of up to 4 moves; 3 when there are many move types, so the
+    // lookup table (moves^length entries per heading) stays quick to build.
+    const TAIL_LEN = moves.length > 18 ? 3 : 4;
+    const xDefs = opts.allowCrossovers && K === 1 ? defs.map((d, i) => i).filter(i => defs[i].kind === 'crossover') : [];
     const isX = defs.map(d => d.kind === 'crossover');
 
     // The search tries moves in a random order whatever the goal: wide exploration
@@ -107,6 +133,10 @@
     const ones = defs.map((_, i) => (isX[i] ? 0 : 1));
     const byLen = defs.map((_, i) => i).sort((a, b) => lens[b] - lens[a]);
     const counts = defs.map(d => d.owned);
+    const needsOf = mv => mv.needs || (mv.needs = needsFor(mv.i, mv.dir) || [[mv.i, 1]]);
+    const canTake = mv => needsOf(mv).every(([j, n]) => counts[j] >= n);
+    const take = mv => { for (const [j, n] of needsOf(mv)) counts[j] -= n; };
+    const give = mv => { for (const [j, n] of needsOf(mv)) counts[j] += n; };
 
     function cap(sorted, values, slots) {
       let s = 0, left = slots;
@@ -153,7 +183,7 @@
     const GR = 0.25, gw = Math.ceil(tb.w / GR) + 1, gh = Math.ceil(tb.h / GR) + 1;
     const fitGrid = new Uint8Array(gw * gh);
     for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
-      fitGrid[j * gw + i] = T.fitsTrack(table, tb.minX + i * GR, tb.minY + j * GR, half + GR * 0.71, tCorners) ? 1 : 0;
+      fitGrid[j * gw + i] = T.fitsTrack(table, tb.minX + i * GR, tb.minY + j * GR, half + G.TRACK.width * (K - 1) + GR * 0.71, tCorners) ? 1 : 0;
     }
     const onTable = (rx, ry) => {
       const i = Math.round((S.x + S.c * rx - S.s * ry - tb.minX) / GR), j = Math.round((S.y + S.s * rx + S.c * ry - tb.minY) / GR);
@@ -202,7 +232,13 @@
         if (score < best - margin(best)) return;
         if (score > best) best = score;
       }
-      addResult(s, total, { x: S.x, y: S.y, h: S.h });
+      const start = { x: S.x, y: S.y, h: S.h };
+      if (K > 1) {
+        const key = shapeKey(s, defs);
+        if (found.has(key) && !(goal === 'count' || goal === 'length')) return;
+        if (!evaluate(s.map(m => ({ defId: defs[m.i].id, dir: m.dir })), start, 0)) return;
+      }
+      addResult(s, total, start);
     }
 
     // Same-shape layouts collapse to one result; keep the one that scores better
@@ -230,7 +266,7 @@
     // pass uses no extra inventory and may overlap its partner.
     // Returns 0 = rejected, 1 = closes the layout, 2 = committed into depth d+1.
     function place(d, mv, partner) {
-      if (partner < 0 && counts[mv.i] <= 0) return 0;
+      if (partner < 0 && !canTake(mv)) return 0;
       const r = rel(mv.i, mv.dir, ph[d]);
       const x0 = px[d], y0 = py[d];
       const nx = x0 + r.ex, ny = y0 + r.ey, nt = turn[d] + r.dh;
@@ -246,10 +282,10 @@
 
       if (!closes) {
         // Must still be able to reach a target pose with a matching total turn.
-        if (partner < 0) counts[mv.i]--;
+        if (partner < 0) take(mv);
         const slots = maxChain - d - 1;
         const tc = cap(byAngle, angles, slots) + 0.5, rc = cap(byChord, chords, slots) + POS_TOL;
-        if (partner < 0) counts[mv.i]++;
+        if (partner < 0) give(mv);
         let ok = false;
         for (const tg of targets) {
           if (Math.hypot(nx - tg.x, ny - tg.y) > rc) continue;
@@ -261,10 +297,10 @@
       // Skip branches that can no longer reach the piece minimum.
       const s0 = sLen[d], segLen = lengths[mv.i];
       if (!closes && minPieces) {
-        if (partner < 0) counts[mv.i]--;
+        if (partner < 0) take(mv);
         const used = d + 1 - (mode === 'x' && (phase[d] || partner >= 0) ? 1 : 0);
         const ok = used + cap(byLen, ones, maxChain - d - 1) >= minPieces;
-        if (partner < 0) counts[mv.i]++;
+        if (partner < 0) give(mv);
         if (!ok) return 0;
       }
 
@@ -293,7 +329,7 @@
       if (closes) return 1;
       if (d + 1 >= maxChain) return 0;
 
-      if (partner < 0) counts[mv.i]--;
+      if (partner < 0) take(mv);
       consumed[d] = partner < 0 ? 1 : 0;
       seq[d] = mv;
       const d1 = d + 1;
@@ -348,7 +384,7 @@
     }
 
     function undoCounts(from, to) {
-      for (let k = from; k < to; k++) if (consumed[k]) counts[seq[k].i]++;
+      for (let k = from; k < to; k++) if (consumed[k]) give(seq[k]);
     }
 
     // Try tails that close the layout from depth d (final phase).
@@ -433,7 +469,7 @@
       const order = orders[depth];
       if (idx[depth] >= order.length) {
         depth--;
-        if (depth >= 0 && consumed[depth]) counts[seq[depth].i]++;
+        if (depth >= 0 && consumed[depth]) give(seq[depth]);
         return true;
       }
       const mv = moves[order[idx[depth]++]];
@@ -472,10 +508,11 @@
     const score = r => (goal === 'count' ? r.count - r.crossovers : r.length);
 
     function evaluate(pieces, start, pairs) {
-      const res = G.computeLayout({ start, pieces }, byId);
-      if (!res.closed || res.pairs !== pairs) return null;
+      const res = G.computeAll({ start, pieces }, byId, K * 2);
+      if (!res.closed || res.pairs !== pairs * K || res.missing.size) return null;
       let n = 0;
-      for (const [id, u] of Object.entries(res.used)) { if (u > byId[id].owned) return null; n += u; }
+      for (const [id, u] of Object.entries(res.used)) { if (!byId[id] || u > byId[id].owned) return null; n += u; }
+      n = n / K;
       if (n > maxPieces) return null;
       const an = G.analyze(res, table, null);
       if (an.off.size || an.overlap.size || an.unpaired.size) return null;
@@ -523,9 +560,9 @@
         cur.pieces = pieces;
         growSteps++;
         const seq = pieces.map(p => ({ i: idx0[p.defId], dir: p.dir }));
-        const sc = goal === 'count' ? ev.count : ev.res.length;
+        const sc = goal === 'count' ? ev.count : ev.res.base.length;
         if (sc > best) best = sc;
-        if (opts.requireTerminal ? seq.some(m => m.i === termIdx) : true) addResult(seq, ev.res.length, { ...cur.start });
+        if (opts.requireTerminal ? seq.some(m => m.i === termIdx) : true) addResult(seq, ev.res.base.length, { ...cur.start });
         return true;
       }
       growQueue.shift(); // no edit fits: this layout is done
@@ -560,13 +597,11 @@
         setTimeout(slice, 0);
         return;
       }
-      outer: while (performance.now() < end) {
+      while (performance.now() < end) {
         for (let k = 0; k < 2000; k++) {
-          if (!stepOnce()) {
-            // A loop-only search whose first restart exhausts its tree has seen everything.
-            if (restarts === 1 && !xDefs.length) { exhausted = true; break outer; }
-            restart();
-          } else if (restartNodes >= NODES_PER_RESTART) restart();
+          // Each restart starts somewhere new on the table, so an exhausted restart
+          // never means everything has been searched: keep going until time runs out.
+          if (!stepOnce() || restartNodes >= NODES_PER_RESTART) restart();
         }
       }
       const elapsed = performance.now() - t0;

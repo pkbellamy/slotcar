@@ -8,7 +8,7 @@
 
   // Tyco HO nominal dimensions (inches).
   const TRACK = { width: 3, laneSpacing: 1.5 };
-  const DEFAULT_SETTINGS = { maxGrade: 15, clearance: 3 };
+  const DEFAULT_SETTINGS = { maxGrade: 15, clearance: 3, lanes: 2 };
 
   const isCurve = def => def.kind === 'curve';
 
@@ -79,7 +79,7 @@
 
   // Lay out a chain of pieces. Returns placed pieces, closure, heights, lane lengths
   // and crossover pairings.
-  function computeLayout(layout, defsById) {
+  function computeLayout(layout, defsById, opts) {
     const placed = [];
     let pose = { x: layout.start.x, y: layout.start.y, h: layout.start.h };
     let length = 0;
@@ -110,27 +110,102 @@
       laneR += Math.hypot(laneLength(p.def, p.dir, -half), dz);
     }
 
-    // Pair crossover passes.
+    placed.forEach(p => { p.track = 0; p.uid = p.index; });
+    const result = { placed, end: pose, gap, headingErr, closed, length, laneL, laneR, pairs: 0, used: {} };
+    if (!opts || opts.pair !== false) finishPairs(result, placed);
+    return result;
+  }
+
+  // Pair crossover passes (across all tracks) and count physical pieces used per
+  // piece type; a crossover pair is one piece. `partner` holds the other pass's uid.
+  function finishPairs(result, placed) {
     const xs = placed.filter(p => p.def.kind === 'crossover');
     let pairs = 0;
     for (let i = 0; i < xs.length; i++) {
       if (xs[i].partner >= 0) continue;
       for (let j = i + 1; j < xs.length; j++) {
         if (xs[j].partner < 0 && crossesAt(xs[i], xs[j])) {
-          xs[i].partner = xs[j].index; xs[j].partner = xs[i].index; pairs++;
+          xs[i].partner = xs[j].uid; xs[j].partner = xs[i].uid; pairs++;
           break;
         }
       }
     }
-
-    // Physical pieces used, per piece type (a crossover pair is one piece).
     const used = {};
     for (const p of placed) {
-      if (p.partner >= 0 && p.partner < p.index) continue;
+      if (p.partner >= 0 && p.partner < p.uid) continue;
       used[p.def.id] = (used[p.def.id] || 0) + 1;
     }
+    result.pairs = pairs; result.used = used;
+    return result;
+  }
 
-    return { placed, end: pose, gap, headingErr, closed, length, laneL, laneR, pairs, used };
+  // ---- Multi-lane layouts ---------------------------------------------------
+  // 2N lanes = N parallel 2-lane tracks, TRACK.width apart, outside the designed
+  // (inner) track. Each extra track repeats the designed pieces: the same straights
+  // and crossovers, and curves with the radius shifted by the offset.
+
+  // Total turning of a chain (degrees); positive = counter-clockwise.
+  function totalTurn(layout, defsById) {
+    let t = 0;
+    for (const p of layout.pieces) { const d = defsById[p.defId]; if (d && isCurve(d)) t += p.dir * d.angle; }
+    return t;
+  }
+
+  // Curve type with the given radius and angle: one from the inventory, else a
+  // "virtual" piece the inventory lacks.
+  function findCurve(defsById, radius, angle) {
+    let best = null;
+    for (const d of Object.values(defsById)) {
+      if (!isCurve(d) || d.virtual || Math.abs(d.radius - radius) > 0.01 || Math.abs(d.angle - angle) > 0.01) continue;
+      if (!best || (d.owned > 0 && !(best.owned > 0))) best = d;
+    }
+    if (best) return best;
+    const r = Math.round(radius * 100) / 100;
+    return { id: `virtual-${r}-${angle}`, kind: 'curve', radius: r, angle, virtual: true, owned: 0,
+      name: `${r}" radius ${angle}° curve`, color: '#ff4d4d' };
+  }
+
+  function computeAll(layout, defsById, lanes) {
+    const K = Math.max(1, Math.min(4, Math.round((lanes || 2) / 2)));
+    const base = computeLayout(layout, defsById, { pair: false });
+    // Outside is to the right of travel on a counter-clockwise loop, left on a clockwise one.
+    const side = totalTurn(layout, defsById) >= 0 ? -1 : 1;
+    const tracks = [base], virtualDefs = {}, missing = new Set();
+    for (let k = 1; k < K; k++) {
+      const o = side * TRACK.width * k;
+      const defs = Object.assign({}, defsById);
+      const pieces = layout.pieces.map(p => {
+        const d = defsById[p.defId];
+        if (!d || !isCurve(d)) return { ...p };
+        const nd = findCurve(defsById, d.radius - o * p.dir, d.angle);
+        if (nd.virtual) virtualDefs[nd.id] = nd;
+        defs[nd.id] = nd;
+        return { ...p, defId: nd.id };
+      });
+      const h = layout.start.h * DEG;
+      const start = { x: layout.start.x - o * Math.sin(h), y: layout.start.y + o * Math.cos(h), h: layout.start.h };
+      const res = computeLayout({ start, pieces }, defs, { pair: false });
+      res.placed.forEach(p => {
+        p.track = k; p.uid = k * 100000 + p.index;
+        if (p.def.virtual || p.def.radius <= TRACK.width / 2) missing.add(p.index);
+      });
+      tracks.push(res);
+    }
+    const placed = [].concat(...tracks.map(t => t.placed));
+    // Lanes numbered from the inside out.
+    const laneList = [];
+    for (const t of tracks) {
+      if (side < 0) laneList.push(t.laneL, t.laneR); else laneList.push(t.laneR, t.laneL);
+    }
+    const result = {
+      placed, base, tracks, K, side,
+      end: base.end, gap: base.gap, headingErr: base.headingErr,
+      closed: tracks.every(t => t.closed),
+      length: tracks.reduce((a, t) => a + t.length, 0),
+      laneL: base.laneL, laneR: base.laneR, lanes: laneList,
+      virtualDefs, missing,
+    };
+    return finishPairs(result, placed);
   }
 
   // Off-table pieces, overlaps (allowing paired crossovers and bridges with enough
@@ -143,8 +218,8 @@
     const off = new Set(), overlap = new Set(), steep = new Set(), unlevel = new Set(), unpaired = new Set();
     const bbox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
     const pts = [];
-    const byIndex = {};
-    for (const p of result.placed) byIndex[p.index] = p;
+    const byUid = {};
+    for (const p of result.placed) byUid[p.uid] = p;
 
     for (const p of result.placed) {
       for (const o of [-half, half]) {
@@ -157,13 +232,13 @@
       const n = sampleCount(p.def, step), L = pieceLength(p.def);
       for (let i = 0; i <= n; i++) {
         const q = pointAt(p.pose, p.def, p.dir, i / n, 0);
-        pts.push({ x: q.x, y: q.y, z: p.z0 + (p.z1 - p.z0) * i / n, s: p.s0 + (L * i) / n, index: p.index, partner: p.partner });
+        pts.push({ x: q.x, y: q.y, z: p.z0 + (p.z1 - p.z0) * i / n, s: p.s0 + (L * i) / n, index: p.index, uid: p.uid, track: p.track || 0, partner: p.partner });
       }
       if (Math.abs(p.z1 - p.z0) / L > settings.maxGrade / 100 + 1e-6) steep.add(p.index);
       if (p.def.kind === 'crossover') {
         if (p.partner < 0) unpaired.add(p.index);
         else {
-          const q = byIndex[p.partner];
+          const q = byUid[p.partner];
           if (Math.abs(p.z1 - p.z0) > 0.01 || Math.abs(q.z0 - p.z0) > 0.01 || Math.abs(q.z1 - p.z1) > 0.01) unlevel.add(p.index);
         }
       }
@@ -176,14 +251,17 @@
       }
     }
 
-    const total = result.length, minD2 = (TRACK.width - 0.1) ** 2, clear = settings.clearance - 0.01;
+    const minD2 = (TRACK.width - 0.1) ** 2, clear = settings.clearance - 0.01;
+    const trackLen = result.tracks ? result.tracks.map(t => t.length) : [result.length];
     for (let i = 0; i < pts.length; i++) {
       for (let j = i + 1; j < pts.length; j++) {
         const a = pts[i], b = pts[j];
-        if (a.index === b.index || a.partner === b.index) continue;
-        let ds = Math.abs(a.s - b.s);
-        if (result.closed) ds = Math.min(ds, total - ds);
-        if (ds < 6) continue;
+        if (a.uid === b.uid || a.partner === b.uid) continue;
+        if (a.track === b.track) {
+          let ds = Math.abs(a.s - b.s);
+          if (result.closed) ds = Math.min(ds, trackLen[a.track] - ds);
+          if (ds < 6) continue;
+        }
         const dx = a.x - b.x, dy = a.y - b.y;
         if (dx * dx + dy * dy >= minD2) continue;
         if (Math.abs(a.z - b.z) >= clear) continue; // one passes over the other
@@ -209,6 +287,6 @@
 
   root.SlotGeom = {
     DEG, TRACK, DEFAULT_SETTINGS, isCurve, normDeg, curveCenter, pieceLength, chord, laneLength,
-    pointAt, advance, samples, sampleCount, crossesAt, computeLayout, analyze, distanceTo,
+    pointAt, advance, samples, sampleCount, crossesAt, computeLayout, computeAll, totalTurn, findCurve, analyze, distanceTo,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

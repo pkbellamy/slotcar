@@ -46,6 +46,11 @@ the folder with any static server, e.g. `python3 -m http.server`.
   near the best found (within 2 pieces / 5% of length), and periodically "grow"
   the best ones by splitting pieces into smaller ones on the same path or
   inserting matching straights on opposite sides of the loop.
+  **Max bridges** (0 to one per table section, e.g. 2 on an L table) lets layouts
+  pass over themselves: the crossing must be at least 35° and the upper track is
+  level at the clearance height over the lower one, which stays on the table.
+  Ramps use the max grade, may curve, and climb at half the grade over their
+  first and last 9". Support piers are not limited.
 - **Save / load**: named saves in the browser (layout, table, settings), and
   JSON export/import of the whole project including inventory.
 - **Print**: a page with the numbered layout diagram, parts list (needed, owned,
@@ -69,6 +74,6 @@ straights cannot make, so figure-8s are rarer with the default parts.
   ready for cut-outs, angled and curved parts)
 - `js/geometry.js`: piece placement, sampling, closure/fit/overlap analysis
 - `js/catalog.js`: default Tyco inventory
-- `js/generator.js`: randomized DFS layout search (loops and figure-8s) with a closing-tail lookup table
+- `js/generator.js`: randomized DFS layout search (loops, figure-8s and bridged loops) with a closing-tail lookup table
 - `js/editor.js`: canvas rendering and mouse interaction
 - `js/app.js`: state, panels, undo, persistence

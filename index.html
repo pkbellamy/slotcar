@@ -100,7 +100,7 @@
       </section>
       <section class="grow">
         <h2>Suggest layouts</h2>
-        <p class="hint">Searches for closed loops and figure-8s that fit the table using only the pieces you own. Bridges are added by hand.</p>
+        <p class="hint">Searches for closed loops and figure-8s that fit the table using only the pieces you own, with bridges if you allow them.</p>
         <div class="row">
           <label>Goal
             <select id="gGoal">
@@ -114,6 +114,10 @@
         <div class="row">
           <label title="Skip layouts with fewer pieces"><span class="perTrack">Min pieces</span> <input id="gMin" type="number" min="0" value="0"></label>
           <label title="Physical pieces: a crossover counts once"><span class="perTrack">Max pieces</span> <input id="gMax" type="number" min="4" value="24"></label>
+        </div>
+        <div class="row">
+          <label id="gBridgesLabel" title="Layouts may pass over themselves on a bridge: at most one per table section">Max bridges <input id="gBridges" type="number" min="0" max="1" value="0"></label>
+          <span class="hint" id="gBridgesHint"></span>
         </div>
         <p class="hint" id="gGoalHint"></p>
         <label class="check"><input id="gTerm" type="checkbox" checked> Must include a terminal track</label>

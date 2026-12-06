@@ -78,7 +78,7 @@
       $('undo').disabled = !this.history.length;
       $('redo').disabled = !this.future.length;
     },
-    commit() { this.save(); this.refresh(); },
+    commit() { this.save(); this.refresh(); this.clampBridges(); },
 
     // Undo history holds the layout and the table together.
     snap() { return clone({ layout: this.state.layout, table: this.state.table }); },
@@ -458,9 +458,23 @@
 
     // ---- Panels -------------------------------------------------------------
 
+    // Bridges allowed in the layout finder: at most one per table section.
+    clampBridges() {
+      const n = Math.max(1, T.normalize(this.state.table).parts.filter(p => p.op !== 'cut').length);
+      const el = $('gBridges');
+      if (!el) return 0;
+      el.max = n;
+      const v = Math.max(0, Math.min(n, parseInt(el.value, 10) || 0));
+      el.value = v;
+      $('gBridgesHint').textContent = `up to ${n} (one per table section)` +
+        (v ? ` · ramps at up to ${this.state.settings.maxGrade}% to clear ${this.state.settings.clearance}"` : '');
+      return v;
+    },
+
     syncInputs() {
       const st = this.state.settings;
       this.renderTableParts();
+      this.clampBridges();
       $('maxGrade').value = st.maxGrade; $('clearance').value = st.clearance;
       const lanes = this.lanes();
       $('lanes').value = String(lanes);
@@ -705,6 +719,9 @@
         timeLimit: parseFloat($('gTime').value) || 8,
         requireTerminal: $('gTerm').checked,
         allowCrossovers: allowX,
+        maxBridges: this.clampBridges(),
+        maxGrade: this.state.settings.maxGrade,
+        clearance: this.state.settings.clearance,
       }, {
         progress: p => {
           const bestTxt = !p.best ? '' : p.goal === 'count' ? ` · best ${p.best} pieces` : ` · best ${E.fmtFt(Math.round(p.best))}`;
@@ -714,15 +731,19 @@
           this.gen = null;
           btn.textContent = 'Find layouts';
           if (r.error) { prog.textContent = r.error; return; }
-          const loops = r.results.filter(x => !x.crossovers), eights = r.results.filter(x => x.crossovers);
-          // Variety: keep figure-8s visible by showing the longest of each kind.
+          const eights = r.results.filter(x => x.crossovers), bridged = r.results.filter(x => !x.crossovers && x.bridges);
+          const loops = r.results.filter(x => !x.crossovers && !x.bridges);
+          // Variety: keep figure-8s and bridged layouts visible by showing the longest of each kind.
           // Maximize: the generator already returns the near-best layouts, best first.
-          const shown = goal !== 'any' ? r.results.slice(0, 40)
-            : eights.slice(0, 16).concat(loops.slice(0, 40 - Math.min(16, eights.length))).sort((a, b) => b.length - a.length);
+          let shown = r.results.slice(0, 40);
+          if (goal === 'any') {
+            const e = eights.slice(0, 12), b = bridged.slice(0, 12);
+            shown = e.concat(b, loops.slice(0, 40 - e.length - b.length)).sort((x, y) => y.length - x.length);
+          }
           const what = goal === 'count' ? ` with the most pieces (best ${r.best}${lanes > 2 ? ' per track' : ''}, showing those within 2)`
             : goal === 'length' ? ` with the longest track (best ${E.fmtFt(Math.round(r.best))}, showing those within 5%)` : '';
           let msg = r.results.length
-            ? `${loops.length} loop(s) and ${eights.length} figure-8(s) found${what}. ` +
+            ? `${loops.length} loop(s), ${eights.length} figure-8(s)${r.maxBridges ? ` and ${bridged.length} layout(s) with bridges` : ''} found${what}. ` +
               `Click one to load it (undo restores your layout).`
             : `No closed layouts found${minP ? ` with at least ${minP} pieces` : ''}. Try a lower minimum, a bigger table, a longer search, or unchecking the terminal requirement.`;
           if (goal !== 'any' && r.results.length) msg += ' Longer searches usually find bigger layouts.';
@@ -751,7 +772,8 @@
         const meta = document.createElement('div');
         meta.className = 'meta';
         meta.innerHTML = `${r.count - (r.crossovers || 0)} pieces${lanes > 2 ? ` × ${lanes / 2} tracks` : ''} · ${E.fmtFt(Math.round(r.length))}` +
-          (r.crossovers ? ' · <span class="tag">figure-8</span>' : '');
+          (r.crossovers ? ' · <span class="tag">figure-8</span>' : '') +
+          (r.bridges ? ` · <span class="tag">${r.bridges > 1 ? r.bridges + ' bridges' : 'bridge'}</span>` : '');
         div.appendChild(meta);
         div.title = 'Load this layout';
         div.addEventListener('click', () => this.loadPieces(r.pieces, r.start));
@@ -858,7 +880,7 @@
         length: 'Uses as much track length as it can; shorter layouts are skipped as longer ones turn up.',
       };
       // Remember the generator options between visits.
-      const gIds = ['gGoal', 'gTime', 'gMin', 'gMax', 'gTerm', 'gCross'];
+      const gIds = ['gGoal', 'gTime', 'gMin', 'gMax', 'gTerm', 'gCross', 'gBridges'];
       try {
         const g = JSON.parse(localStorage.getItem('slotcar-designer-gen') || '{}');
         for (const id of gIds) if (id in g) { if ($(id).type === 'checkbox') $(id).checked = g[id]; else $(id).value = g[id]; }
@@ -868,6 +890,8 @@
         try { localStorage.setItem('slotcar-designer-gen', JSON.stringify(Object.fromEntries(gIds.map(id => [id, $(id).type === 'checkbox' ? $(id).checked : $(id).value])))); } catch (e) { /* ignore */ }
       };
       gIds.forEach(id => $(id).addEventListener('change', saveGen));
+      $('gBridges').addEventListener('change', () => { this.clampBridges(); saveGen(); });
+      this.clampBridges();
       $('gGoalHint').textContent = hints[$('gGoal').value];
 
       window.addEventListener('keydown', e => {

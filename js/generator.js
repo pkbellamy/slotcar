@@ -6,6 +6,9 @@
  *  - figure-8s: the first piece is the first pass through a crossover. The search
  *    wanders until a short "tail" can bring the track to the start of the second
  *    pass, crosses, then wanders again until a tail closes the loop.
+ *  - bridge loops (when bridges are allowed): the track may cross over itself at a
+ *    steep enough angle and far enough along the track for ramps; heights are then
+ *    worked out for the closed layout (see assignHeights) and fully checked.
  * A precomputed table of short tails (indexed by heading, turn and displacement)
  * lets every node check cheaply whether it can reach its target.
  * Runs in short time slices so the page stays responsive. */
@@ -19,6 +22,8 @@
   const ARC_GAP = 6;         // ignore collisions between points this close along the track
   const NODES_PER_RESTART = 4000;
   const Q = 0.25;
+  const MIN_X_ANGLE = 35;    // a bridge must cross the track below at least this steeply
+  const EASE = 9;            // ramps climb at half the grade over their first and last 9"
 
   function shuffle(a) {
     for (let i = a.length - 1; i > 0; i--) {
@@ -77,6 +82,21 @@
     const defs = opts.inventory.filter(d => d.owned > 0);
     const half = G.TRACK.width / 2;
     const tb = T.bounds(table), tCorners = T.corners(table);
+    // Bridges: at most one per table section; the lower track stays on the table and
+    // the upper one is level at the clearance height where it passes over.
+    const settings = { maxGrade: opts.maxGrade || G.DEFAULT_SETTINGS.maxGrade, clearance: opts.clearance || G.DEFAULT_SETTINGS.clearance };
+    const nSections = table.parts.filter(p => p.op !== 'cut').length;
+    const maxBridges = Math.max(0, Math.min(nSections, opts.maxBridges | 0));
+    const H = settings.clearance, gr = (settings.maxGrade / 100) * 0.98;
+    const rampLen = H <= gr * EASE ? (2 * H) / gr : H / gr + EASE;
+    // Height of a ramp at distance d from the end of a bridge's level top.
+    const rampAt = d => {
+      if (d >= rampLen) return 0;
+      if (H <= gr * EASE) return H - (gr / 2) * d;
+      if (d <= EASE) return H - (gr / 2) * d;
+      if (d <= rampLen - EASE) return H - (gr / 2) * EASE - gr * (d - EASE);
+      return (rampLen - d) * (gr / 2);
+    };
     const fail = msg => { setTimeout(() => cb.done({ results: [], error: msg }), 0); return { cancel() {} }; };
 
     const termIdx = defs.findIndex(d => d.terminal);
@@ -119,6 +139,11 @@
     const TAIL_LEN = moves.length > 18 ? 3 : 4;
     const xDefs = opts.allowCrossovers && K === 1 ? defs.map((d, i) => i).filter(i => defs[i].kind === 'crossover') : [];
     const isX = defs.map(d => d.kind === 'crossover');
+    // Restarts take turns between the search modes; bridge loops get more turns.
+    const modeCycle = ['loop'];
+    if (maxBridges) modeCycle.push('b');
+    if (xDefs.length) modeCycle.push('x');
+    if (maxBridges) modeCycle.push('b');
 
     // The search tries moves in a random order whatever the goal: wide exploration
     // finds bigger layouts than steering toward the goal does.
@@ -157,9 +182,10 @@
         const pose = { x: 0, y: 0, h };
         const pts = G.samples(pose, defs[i], dir, STEP, 0);
         const end = G.advance(pose, defs[i], dir);
-        const xs = new Float64Array(pts.length), ys = new Float64Array(pts.length);
-        pts.forEach((p, k) => { xs[k] = p.x; ys[k] = p.y; });
-        c = { xs, ys, n: pts.length - 1, ex: end.x, ey: end.y, dh: end.h - h };
+        const xs = new Float64Array(pts.length), ys = new Float64Array(pts.length), hs = new Float64Array(pts.length);
+        const n = pts.length - 1, turnBy = G.isCurve(defs[i]) ? dir * defs[i].angle : 0;
+        pts.forEach((p, k) => { xs[k] = p.x; ys[k] = p.y; hs[k] = h + (n ? (turnBy * k) / n : 0); });
+        c = { xs, ys, hs, n, ex: end.x, ey: end.y, dh: end.h - h };
         cache.set(key, c);
       }
       return c;
@@ -200,16 +226,21 @@
     // Sample buffer: room for the longest piece at every depth, whatever its length.
     const maxSamples = Math.max(1, ...defs.map(d => G.sampleCount(d, STEP)));
     const cap2 = D * maxSamples + 1;
-    const sx = new Float64Array(cap2), sy = new Float64Array(cap2), ss = new Float64Array(cap2), sOwn = new Int32Array(cap2);
+    const sx = new Float64Array(cap2), sy = new Float64Array(cap2), ss = new Float64Array(cap2), sh = new Float64Array(cap2), sOwn = new Int32Array(cap2);
+    // Bridge crossings made so far (a stack: crN[d] of them are in use at depth d).
+    const crN = new Int32Array(D), crX = new Float64Array(64), crY = new Float64Array(64);
+    const MERGE2 = (12 + 3 * K) ** 2, BRIDGE_GAP = rampLen + 3 * K + 3;
     let grid = new Map();
     let depth = -1;
 
-    // Current search mode: 'loop' or 'x' (figure-8); for 'x', the targets of phase 0
+    // Current search mode: 'loop', 'b' (loop that may bridge over itself) or 'x' (figure-8); for 'x', the targets of phase 0
     // (start poses of the crossover's second pass).
     let mode = 'loop', xIdx = -1, bTargets = [];
     const LOOP_TARGET = [{ x: 0, y: 0, turns: [360] }];
     const X_CLOSE_TARGET = [{ x: 0, y: 0, turns: [0, 360, -360] }];
-    const targetsAt = d => (mode === 'loop' ? LOOP_TARGET : phase[d] ? X_CLOSE_TARGET : bTargets);
+    // A loop that crosses itself turns 0° (figure-8) or 720° (curl) in all, or 360° with two crossings.
+    const B_TARGET = [{ x: 0, y: 0, turns: [0, 360, 720] }];
+    const targetsAt = d => (mode === 'loop' ? LOOP_TARGET : mode === 'b' ? B_TARGET : phase[d] ? X_CLOSE_TARGET : bTargets);
 
     const cellKey = (cx, cy) => (cx * 73856093) ^ (cy * 19349663);
     function gridAdd(j) {
@@ -232,19 +263,21 @@
       const score = goal === 'count' ? count : total;
       if (goal !== 'any' && score < best - margin(best)) return;
       const start = { x: S.x, y: S.y, h: S.h };
-      if (K > 1) {
+      let ev = null;
+      if (K > 1 || mode === 'b') {
         const key = shapeKey(s, defs);
         if (found.has(key) && goal === 'any') return;
-        if (!evaluate(s.map(m => ({ defId: defs[m.i].id, dir: m.dir })), start, 0)) return;
+        ev = evaluate(s.map(m => ({ defId: defs[m.i].id, dir: m.dir })), start, pairs);
+        if (!ev) return;
       }
       // Raise the best only for a layout that passed every check and was stored;
       // otherwise a rejected layout could hide all the real ones at the end.
-      if (addResult(s, total, start) && goal !== 'any' && score > best) best = score;
+      if (addResult(s, total, start, ev) && goal !== 'any' && score > best) best = score;
     }
 
     // Same-shape layouts collapse to one result; keep the one that scores better
     // (e.g. a 9" straight split into 6" + 3" has the same shape but more pieces).
-    function addResult(s, total, start) {
+    function addResult(s, total, start, ev) {
       const key = shapeKey(s, defs);
       const old = found.get(key);
       if (old) {
@@ -253,11 +286,12 @@
         if (!better) return false;
       } else if (found.size >= maxKeep) return false;
       found.set(key, {
-        pieces: s.map(m => ({ defId: defs[m.i].id, dir: m.dir })),
+        pieces: ev ? ev.pieces : s.map(m => ({ defId: defs[m.i].id, dir: m.dir })),
         start,
         length: total,
         count: s.length,
         crossovers: s.filter(m => isX[m.i]).length / 2,
+        bridges: ev ? ev.bridges : 0,
       });
       return true;
     }
@@ -277,7 +311,7 @@
 
       // Closing (only toward the start pose, in the final phase).
       const targets = targetsAt(d);
-      const final = mode === 'loop' || phase[d] === 1;
+      const final = mode !== 'x' || phase[d] === 1;
       const dist0 = Math.hypot(nx, ny);
       const closes = final && dist0 < POS_TOL && targets[0].turns.some(t => Math.abs(nt - t) < 0.5);
 
@@ -308,6 +342,7 @@
       // Collision check of the new piece's samples against the track laid so far.
       const base = sc[d];
       const nearStart = dist0 < ARC_GAP;
+      let ncr = crN[d];
       for (let k = 1; k <= r.n; k++) {
         const qx = x0 + r.xs[k], qy = y0 + r.ys[k], qs = s0 + (segLen * k) / r.n;
         const cx = Math.floor(qx / CELL), cy = Math.floor(qy / CELL);
@@ -322,7 +357,20 @@
             const dx = qx - sx[j], dy = qy - sy[j];
             if (dx * dx + dy * dy >= minD2) continue;
             if (nearStart && ss[j] < ARC_GAP && qx * qx + qy * qy < ARC_GAP * ARC_GAP) continue;
-            return 0; // collision
+            if (mode !== 'b') return 0; // collision
+            // Bridge mode: allowed if it crosses steeply, far enough along the track for
+            // a ramp, at an existing crossing or as a new one within the limit.
+            const da = Math.abs(G.normDeg(r.hs[k] - sh[j])) % 180;
+            if (Math.min(da, 180 - da) < MIN_X_ANGLE || qs - ss[j] < BRIDGE_GAP) return 0;
+            let hit = false;
+            for (let c = 0; c < ncr; c++) {
+              const ex = qx - crX[c], ey = qy - crY[c];
+              if (ex * ex + ey * ey < MERGE2) { hit = true; break; }
+            }
+            if (!hit) {
+              if (ncr >= maxBridges || ncr >= crX.length) return 0;
+              crX[ncr] = qx; crY[ncr] = qy; ncr++;
+            }
           }
         }
       }
@@ -336,10 +384,10 @@
       const d1 = d + 1;
       let w = base;
       for (let k = 1; k <= r.n; k++) {
-        sx[w] = x0 + r.xs[k]; sy[w] = y0 + r.ys[k]; ss[w] = s0 + (segLen * k) / r.n; sOwn[w] = d;
+        sx[w] = x0 + r.xs[k]; sy[w] = y0 + r.ys[k]; ss[w] = s0 + (segLen * k) / r.n; sh[w] = r.hs[k]; sOwn[w] = d;
         gridAdd(w); w++;
       }
-      sc[d1] = w; sLen[d1] = s0 + segLen;
+      sc[d1] = w; sLen[d1] = s0 + segLen; crN[d1] = ncr;
       px[d1] = nx; py[d1] = ny; ph[d1] = ph[d] + r.dh; turn[d1] = nt;
       phase[d1] = phase[d];
       return 2;
@@ -439,12 +487,12 @@
       grid = new Map();
       px[0] = py[0] = ph[0] = turn[0] = sLen[0] = 0; sc[0] = 1;
       sx[0] = 0; sy[0] = 0; ss[0] = 0; sOwn[0] = -1; gridAdd(0);
-      phase[0] = 0;
+      phase[0] = 0; crN[0] = 0;
       restartNodes = 0; restarts++;
       if (!pickStart()) { depth = -1; return; }
-      mode = xDefs.length && restarts % 2 === 0 ? 'x' : 'loop';
+      mode = modeCycle[restarts % modeCycle.length];
       maxChain = maxPieces + (mode === 'x' ? 1 : 0);
-      if (mode === 'loop') {
+      if (mode !== 'x') {
         orders[0] = opts.requireTerminal ? [moves.findIndex(m => m.i === termIdx)] : orderMoves();
         idx[0] = 0; depth = 0;
         return;
@@ -508,16 +556,126 @@
     }
     const score = r => (goal === 'count' ? r.count - r.crossovers : r.length);
 
+    // Full check of a layout (all tracks). Heights are ignored and worked out again:
+    // a layout that overlaps itself is kept only if bridges can lift it clear.
     function evaluate(pieces, start, pairs) {
-      const res = G.computeAll({ start, pieces }, byId, K * 2);
+      const flat = pieces.map(p => ({ defId: p.defId, dir: p.dir }));
+      let res = G.computeAll({ start, pieces: flat }, byId, K * 2);
       if (!res.closed || res.pairs !== pairs * K || res.missing.size) return null;
       let n = 0;
       for (const [id, u] of Object.entries(res.used)) { if (!byId[id] || u > byId[id].owned) return null; n += u; }
       n = n / K;
       if (n > maxPieces) return null;
-      const an = G.analyze(res, table, null);
-      if (an.off.size || an.overlap.size || an.unpaired.size) return null;
-      return { res, count: n };
+      const an = G.analyze(res, table, settings);
+      if (an.off.size || an.unpaired.size) return null;
+      if (!an.overlap.size) return { res, count: n, pieces: flat, bridges: 0 };
+      if (!maxBridges) return null;
+      const hb = assignHeights(flat, start, res);
+      return hb ? { res: hb.res, count: n, pieces: hb.pieces, bridges: hb.bridges } : null;
+    }
+
+    // Find where the flat layout overlaps itself, group the overlaps into crossings,
+    // and for each choice of which pass goes over: lift the upper pass to the
+    // clearance height, level over the crossing, with eased ramps either side; the
+    // lower pass must stay on the table. Returns the first choice that passes every
+    // check, or null.
+    function assignHeights(flat, start, res) {
+      const base = res.base.placed, n = base.length;
+      // Distances use each piece's shortest version across the tracks, so the
+      // grade holds on every track.
+      const len = base.map(p => {
+        let m = G.pieceLength(p.def);
+        for (const t of res.tracks) m = Math.min(m, G.pieceLength(t.placed[p.index].def));
+        return m;
+      });
+      const s0 = new Float64Array(n), s1 = new Float64Array(n);
+      let L = 0;
+      for (let i = 0; i < n; i++) { s0[i] = L; L += len[i]; s1[i] = L; }
+      // Centerline samples of every track, placed by their position along the base track.
+      const pts = [], cells = new Map();
+      for (const p of res.placed) {
+        const m = G.sampleCount(p.def, STEP);
+        for (let k = 0; k <= m; k++) {
+          const q = G.pointAt(p.pose, p.def, p.dir, k / m, 0);
+          const pt = { x: q.x, y: q.y, b: s0[p.index] + (len[p.index] * k) / m, i: p.index };
+          const key = cellKey(Math.floor(q.x / CELL), Math.floor(q.y / CELL));
+          let a = cells.get(key);
+          if (!a) cells.set(key, (a = []));
+          a.push(pts.length); pts.push(pt);
+        }
+      }
+      const clusters = [], CL = 6 + 6 * K;
+      for (let u = 0; u < pts.length; u++) {
+        const a = pts[u], cx = Math.floor(a.x / CELL), cy = Math.floor(a.y / CELL);
+        for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
+          const list = cells.get(cellKey(cx + ox, cy + oy));
+          if (!list) continue;
+          for (const v of list) {
+            if (v <= u) continue;
+            const b = pts[v];
+            let ds = Math.abs(a.b - b.b);
+            ds = Math.min(ds, L - ds);
+            if (ds < 6) continue;
+            const dx = a.x - b.x, dy = a.y - b.y;
+            if (dx * dx + dy * dy >= minD2) continue;
+            const [lo, hi] = a.b < b.b ? [a, b] : [b, a];
+            let into = null;
+            for (let c = 0; c < clusters.length; c++) {
+              const C = clusters[c];
+              if (lo.b < C.loMin - CL || lo.b > C.loMax + CL || hi.b < C.hiMin - CL || hi.b > C.hiMax + CL) continue;
+              if (!into) into = C;
+              else { // touches two groups: merge them
+                into.loMin = Math.min(into.loMin, C.loMin); into.loMax = Math.max(into.loMax, C.loMax);
+                into.hiMin = Math.min(into.hiMin, C.hiMin); into.hiMax = Math.max(into.hiMax, C.hiMax);
+                C.lo.forEach(x => into.lo.add(x)); C.hi.forEach(x => into.hi.add(x));
+                clusters.splice(c--, 1);
+              }
+            }
+            if (!into) clusters.push(into = { loMin: lo.b, loMax: lo.b, hiMin: hi.b, hiMax: hi.b, lo: new Set(), hi: new Set() });
+            into.loMin = Math.min(into.loMin, lo.b); into.loMax = Math.max(into.loMax, lo.b);
+            into.hiMin = Math.min(into.hiMin, hi.b); into.hiMax = Math.max(into.hiMax, hi.b);
+            into.lo.add(lo.i); into.hi.add(hi.i);
+          }
+        }
+      }
+      const m = clusters.length;
+      if (!m || m > maxBridges) return null;
+      // The stretch of track covered by a set of pieces (contiguous, maybe across the start).
+      const span = set => {
+        const ids = [...set].sort((x, y) => x - y);
+        let gap = -1, at = 0;
+        for (let k = 0; k < ids.length; k++) {
+          const next = k + 1 < ids.length ? ids[k + 1] : ids[0] + n;
+          if (next - ids[k] > gap) { gap = next - ids[k]; at = k; }
+        }
+        const first = ids[(at + 1) % ids.length], last = ids[at];
+        const from = s0[first], to = s1[last];
+        return { from, len: ((to - from) % L + L) % L || L };
+      };
+      const spans = clusters.map(C => [span(C.lo), span(C.hi)]);
+      const distTo = (pos, sp) => {
+        const u = ((pos - sp.from) % L + L) % L;
+        return u <= sp.len + 1e-6 ? 0 : Math.min(u - sp.len, L - u);
+      };
+      for (let mask = 0; mask < 1 << m; mask++) {
+        const z = new Float64Array(n);
+        for (let j = 0; j < n; j++) {
+          const pos = s1[j] % L;
+          for (let c = 0; c < m; c++) z[j] = Math.max(z[j], rampAt(distTo(pos, spans[c][(mask >> c) & 1])));
+        }
+        let ok = true;
+        for (let c = 0; c < m && ok; c++) {
+          const low = spans[c][1 - ((mask >> c) & 1)];
+          for (let j = 0; j < n && ok; j++) if (z[j] > 0.005 && distTo(s1[j] % L, low) === 0) ok = false;
+        }
+        if (!ok) continue;
+        const pieces = flat.map((p, i) => (z[i] > 0.005 ? { ...p, z: Math.round(z[i] * 100) / 100 } : { ...p }));
+        const r2 = G.computeAll({ start, pieces }, byId, K * 2);
+        const an = G.analyze(r2, table, settings);
+        if (an.off.size || an.overlap.size || an.steep.size || an.unlevel.size || an.unpaired.size) continue;
+        return { pieces, res: r2, bridges: m };
+      }
+      return null;
     }
 
     let growQueue = null, growSteps = 0;
@@ -562,7 +720,7 @@
         growSteps++;
         const seq = pieces.map(p => ({ i: idx0[p.defId], dir: p.dir }));
         const sc = goal === 'count' ? ev.count : ev.res.base.length;
-        const stored = (opts.requireTerminal ? seq.some(m => m.i === termIdx) : true) && addResult(seq, ev.res.base.length, { ...cur.start });
+        const stored = (opts.requireTerminal ? seq.some(m => m.i === termIdx) : true) && addResult(seq, ev.res.base.length, { ...cur.start }, ev);
         if (stored && sc > best) best = sc;
         return true;
       }
@@ -588,7 +746,7 @@
       } else if (goal === 'length') {
         results = results.filter(r => r.length >= best - margin(best)).sort((a, b) => b.length - a.length || pc(b) - pc(a));
       } else results.sort((a, b) => b.length - a.length || pc(a) - pc(b));
-      cb.done({ results, nodes, restarts, exhausted, best, goal, growSteps, elapsed: performance.now() - t0 });
+      cb.done({ results, nodes, restarts, exhausted, best, goal, growSteps, maxBridges, elapsed: performance.now() - t0 });
     }
 
     // In a maximize mode the search pauses at checkpoints (every 20% of the time) to

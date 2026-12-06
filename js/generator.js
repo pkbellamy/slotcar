@@ -229,18 +229,17 @@
       if (opts.requireTerminal && !s.some(m => m.i === termIdx)) return;
       const pairs = s.filter(m => isX[m.i]).length / 2, count = s.length - pairs;
       if (count < minPieces || count > maxPieces) return;
-      if (goal !== 'any') {
-        const score = goal === 'count' ? count : total;
-        if (score < best - margin(best)) return;
-        if (score > best) best = score;
-      }
+      const score = goal === 'count' ? count : total;
+      if (goal !== 'any' && score < best - margin(best)) return;
       const start = { x: S.x, y: S.y, h: S.h };
       if (K > 1) {
         const key = shapeKey(s, defs);
-        if (found.has(key) && !(goal === 'count' || goal === 'length')) return;
+        if (found.has(key) && goal === 'any') return;
         if (!evaluate(s.map(m => ({ defId: defs[m.i].id, dir: m.dir })), start, 0)) return;
       }
-      addResult(s, total, start);
+      // Raise the best only for a layout that passed every check and was stored;
+      // otherwise a rejected layout could hide all the real ones at the end.
+      if (addResult(s, total, start) && goal !== 'any' && score > best) best = score;
     }
 
     // Same-shape layouts collapse to one result; keep the one that scores better
@@ -563,17 +562,26 @@
         growSteps++;
         const seq = pieces.map(p => ({ i: idx0[p.defId], dir: p.dir }));
         const sc = goal === 'count' ? ev.count : ev.res.base.length;
-        if (sc > best) best = sc;
-        if (opts.requireTerminal ? seq.some(m => m.i === termIdx) : true) addResult(seq, ev.res.base.length, { ...cur.start });
+        const stored = (opts.requireTerminal ? seq.some(m => m.i === termIdx) : true) && addResult(seq, ev.res.base.length, { ...cur.start });
+        if (stored && sc > best) best = sc;
         return true;
       }
       growQueue.shift(); // no edit fits: this layout is done
       return growQueue.length > 0;
     }
 
+    // Layouts that would be shown if the search ended now (maximize modes keep only
+    // those near the best).
+    const pc = r => r.count - r.crossovers;
+    function shownCount() {
+      if (goal === 'any') return found.size;
+      let n = 0;
+      for (const r of found.values()) if ((goal === 'count' ? pc(r) : r.length) >= best - margin(best)) n++;
+      return n;
+    }
+
     let exhausted = false;
     function finish() {
-      const pc = r => r.count - r.crossovers;
       let results = Array.from(found.values());
       if (goal === 'count') {
         results = results.filter(r => pc(r) >= best - margin(best)).sort((a, b) => pc(b) - pc(a) || b.length - a.length);
@@ -593,7 +601,7 @@
         let more = true;
         while (more && performance.now() < end) more = growStep();
         const elapsed = performance.now() - t0;
-        if (cb.progress) cb.progress({ nodes, found: found.size, elapsed, best, goal, growing: true });
+        if (cb.progress) cb.progress({ nodes, found: shownCount(), elapsed, best, goal, growing: true });
         if (!more) growing = false;
         if (elapsed >= timeLimit || (!more && exhausted)) return finish();
         setTimeout(slice, 0);
@@ -607,7 +615,7 @@
         }
       }
       const elapsed = performance.now() - t0;
-      if (cb.progress) cb.progress({ nodes, found: found.size, elapsed, best, goal });
+      if (cb.progress) cb.progress({ nodes, found: shownCount(), elapsed, best, goal });
       if (goal !== 'any' && (exhausted || elapsed >= nextGrow || elapsed >= timeLimit)) {
         nextGrow = elapsed + timeLimit * 0.2;
         if (startGrowing()) { growing = true; setTimeout(slice, 0); return; }

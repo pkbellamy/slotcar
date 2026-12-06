@@ -738,7 +738,7 @@
         const pieces = flat.map((p, i) => (z[i] > 0.005 ? { ...p, z: Math.round(z[i] * 100) / 100 } : { ...p }));
         const r2 = G.computeAll({ start, pieces }, byId, K * 2);
         const an = G.analyze(r2, table, settings);
-        if (an.off.size || an.overlap.size || an.steep.size || an.unlevel.size || an.unpaired.size) continue;
+        if (an.off.size || an.overlap.size || an.steep.size || an.unlevel.size || an.unpaired.size || an.unsupported.size) continue;
         return { pieces, res: r2, bridges: m };
       }
       return null;

@@ -232,7 +232,8 @@
       const n = sampleCount(p.def, step), L = pieceLength(p.def);
       for (let i = 0; i <= n; i++) {
         const q = pointAt(p.pose, p.def, p.dir, i / n, 0);
-        pts.push({ x: q.x, y: q.y, z: p.z0 + (p.z1 - p.z0) * i / n, s: p.s0 + (L * i) / n, index: p.index, uid: p.uid, track: p.track || 0, partner: p.partner });
+        pts.push({ x: q.x, y: q.y, z: p.z0 + (p.z1 - p.z0) * i / n, s: p.s0 + (L * i) / n, index: p.index, uid: p.uid, track: p.track || 0, partner: p.partner,
+          h: p.pose.h + (isCurve(p.def) ? p.dir * p.def.angle * i / n : 0) });
       }
       if (Math.abs(p.z1 - p.z0) / L > settings.maxGrade / 100 + 1e-6) steep.add(p.index);
       if (p.def.kind === 'crossover') {
@@ -269,13 +270,196 @@
       }
     }
 
-    // A support pier under every raised joint.
-    const piers = [];
-    result.placed.forEach((p, i) => {
-      if (p.z1 > 0.01) piers.push({ ...p.end, z: p.z1, index: p.index });
-    });
+    const sup = planSupports(result, table, pts, trackLen);
 
-    return { off, overlap, steep, unlevel, unpaired, piers, bbox: result.placed.length ? bbox : null };
+    return { off, overlap, steep, unlevel, unpaired, piers: sup.piers, unsupported: sup.unsupported, unsupportedAt: sup.unsupportedAt,
+      bbox: result.placed.length ? bbox : null };
+  }
+
+  // ---- Supports under raised track ----------------------------------------------
+  // Each raised joint gets a pier. A pier that would stand on lower track is slid
+  // along the upper track (up to 6") to a clear spot; failing that it is left out
+  // if the supports either side are close enough (SUPPORT.maxSpan), or replaced by a
+  // straddling support (two legs either side of the lower track and a crossbeam
+  // under the upper one). Gaps longer than maxSpan get extra supports the same way.
+  // What still can't be supported is reported in `unsupported` (piece indices).
+  const SUPPORT = {
+    maxSpan: 12,      // longest unsupported stretch of raised track (inches)
+    slide: 6,         // how far a joint's pier may move along the track
+    pierLen: 1,       // pier footprint along the track
+    pierOver: 0.6,    // pier overhang each side of the track
+    legSize: 0.75,    // straddling support leg (square)
+    beamT: 0.25,      // crossbeam thickness
+    headroom: 1.3,    // room needed for cars on the lower track under a crossbeam
+    trackT: 0.3,      // track thickness
+    minHeight: 0.25,  // track lower than this rests on the table (no pier)
+    turns: [0, 15, -15, 30, -30, 45, -45], // pier angles tried (0 = square across the track)
+  };
+
+  function planSupports(result, table, pts, trackLen) {
+    const T = root.SlotTable, half = TRACK.width / 2;
+    const piers = [], unsupported = new Set(), unsupportedAt = [];
+    if (!result.placed.some(p => p.z1 >= SUPPORT.minHeight)) return { piers, unsupported, unsupportedAt };
+
+    // Spatial hash of every track sample (1" apart).
+    const CELL = 3, grid = new Map(), key = (x, y) => Math.floor(x / CELL) * 73856093 ^ Math.floor(y / CELL) * 19349663;
+    pts.forEach((q, i) => { const k = key(q.x, q.y); let a = grid.get(k); if (!a) grid.set(k, (a = [])); a.push(i); });
+    const near = (x, y, r, fn) => {
+      const n = Math.ceil(r / CELL);
+      const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL);
+      for (let ox = -n; ox <= n; ox++) for (let oy = -n; oy <= n; oy++) {
+        const a = grid.get((cx + ox) * 73856093 ^ (cy + oy) * 19349663);
+        if (!a) continue;
+        for (const i of a) { const q = pts[i]; if ((q.x - x) ** 2 + (q.y - y) ** 2 < r * r && fn(q) === false) return false; }
+      }
+      return true;
+    };
+    // Lowest lower-track sample under a spot (track more than 1/2" below `z`), or null.
+    // `self` = { track, s, L, closed }: ignore that track's own samples within 6"
+    // of position s (the ramp a support stands under).
+    let self = null;
+    const lowerAt = (x, y, z, pad) => {
+      let hit = null;
+      near(x, y, half + pad, q => {
+        if (q.z >= z - 0.5) return;
+        if (self && q.track === self.track) {
+          let d = Math.abs(q.s - self.s);
+          if (self.closed) d = Math.min(d, self.L - d);
+          if (d < 6) return;
+        }
+        if (!hit || q.z > hit.z) hit = q;
+      });
+      return hit;
+    };
+    const onTable = (x, y) => !table || T.contains(table, x, y);
+
+    // Is the footprint of a pier at (x, y) under track heading h clear of lower track?
+    // A pier normally lies square across the track; turned by `rot` degrees (diagonal)
+    // it is made longer so it still spans the full track width.
+    const pierClear = (x, y, h, z, rot) => {
+      const a0 = (h + (rot || 0)) * DEG, c = Math.cos(a0), s = Math.sin(a0);
+      const w = (half + SUPPORT.pierOver) / Math.cos((rot || 0) * DEG);
+      for (const a of [-SUPPORT.pierLen / 2, 0, SUPPORT.pierLen / 2]) {
+        for (const b of [-w, -w / 2, 0, w / 2, w]) {
+          if (lowerAt(x + a * c - b * s, y + a * s + b * c, z, 0.5)) return false;
+        }
+      }
+      return true;
+    };
+
+    // A straddling support at (x, y) under track at height z: legs either side of
+    // the lower track, across it.
+    const straddle = (x, y, h, z, idx) => {
+      const w = half + SUPPORT.pierOver, c = Math.cos(h * DEG), s = Math.sin(h * DEG);
+      let low = null;
+      for (const b of [0, -w / 2, w / 2, -w, w]) { low = lowerAt(x - b * s, y + b * c, z, 0.5); if (low) break; }
+      if (!low) return null;
+      const m = { x: -Math.sin(low.h * DEG), y: Math.cos(low.h * DEG) };
+      const leg = SUPPORT.legSize, step = 0.25;
+      let zLow = low.z, ends = [];
+      for (const dir of [1, -1]) {
+        let u = 0, clearRun = 0, found = null;
+        for (; u <= 30; u += step) {
+          const px = x + m.x * u * dir, py = y + m.y * u * dir;
+          const q = lowerAt(px, py, z, leg / 2 + 0.3);
+          if (q) { zLow = Math.max(zLow, q.z); clearRun = 0; continue; }
+          clearRun += step;
+          if (clearRun >= leg) { found = u - leg / 2; break; }
+        }
+        if (found === null) return null;
+        const lx = x + m.x * found * dir, ly = y + m.y * found * dir;
+        if (!onTable(lx, ly)) return null;
+        ends.push({ x: lx, y: ly, u: found * dir });
+      }
+      if (z - SUPPORT.beamT - (zLow + SUPPORT.trackT) < SUPPORT.headroom) return null;
+      return { kind: 'straddle', x, y, h, z, index: idx, legs: ends.map(e => ({ x: e.x, y: e.y })),
+        beamH: Math.atan2(m.y, m.x) / DEG, span: Math.abs(ends[0].u - ends[1].u) + leg };
+    };
+
+    const tracks = new Map();
+    for (const p of result.placed) {
+      const k = p.track || 0;
+      if (!tracks.has(k)) tracks.set(k, []);
+      tracks.get(k).push(p);
+    }
+    for (const [k, list] of tracks) {
+      list.sort((a, b) => a.index - b.index);
+      const L = trackLen[k] || list.reduce((a, p) => a + pieceLength(p.def), 0), closed = !!result.closed;
+      // Point on this track at arc position s.
+      const at = s => {
+        if (closed) s = ((s % L) + L) % L; else s = Math.max(0, Math.min(L, s));
+        let p = list[list.length - 1];
+        for (const q of list) if (s <= q.s0 + pieceLength(q.def) + 1e-9) { p = q; break; }
+        const len = pieceLength(p.def), t = Math.max(0, Math.min(1, (s - p.s0) / len));
+        const pt = pointAt(p.pose, p.def, p.dir, t, 0);
+        return { x: pt.x, y: pt.y, z: p.z0 + (p.z1 - p.z0) * t, h: p.pose.h + (isCurve(p.def) ? p.dir * p.def.angle * t : 0), p, s };
+      };
+      const tryPier = (s, slide) => {
+        for (let o = 0; o <= slide + 1e-9; o += 0.5) {
+          for (const sg of o ? [1, -1] : [1]) {
+            const q = at(s + o * sg);
+            if (q.z < SUPPORT.minHeight) continue;
+            self = { track: k, s: q.s, L, closed };
+            for (const rot of SUPPORT.turns) {
+              if (pierClear(q.x, q.y, q.h, q.z, rot)) {
+                return { kind: 'pier', x: q.x, y: q.y, h: q.h, z: q.z, index: q.p.index, s: q.s, rot,
+                  len: 2 * (half + SUPPORT.pierOver) / Math.cos(rot * DEG) };
+              }
+            }
+          }
+        }
+        return null;
+      };
+      const fail = q => { unsupported.add(q.p.index); unsupportedAt.push({ x: q.x, y: q.y, z: q.z, index: q.p.index }); };
+
+      // Supports: points where the track rests on the table, plus piers.
+      const sups = [];
+      if (!closed) sups.push({ s: 0, ground: true }, { s: L, ground: true });
+      const blocked = [];
+      for (const p of list) {
+        const s = p.s0 + pieceLength(p.def);
+        if (p.z1 < SUPPORT.minHeight) { sups.push({ s, ground: true }); continue; }
+        const pr = tryPier(s, SUPPORT.slide);
+        if (pr) { sups.push(pr); piers.push(pr); } else blocked.push(s);
+      }
+      const gapAround = s => {
+        let prev = -Infinity, next = Infinity;
+        for (const q of sups) {
+          let d = q.s - s;
+          if (closed) d = ((d % L) + L) % L;
+          if (d > 1e-6 && d < next) next = d;
+          let e = s - q.s;
+          if (closed) e = ((e % L) + L) % L;
+          if (e > 1e-6 && -e > prev) prev = -e;
+        }
+        return next - prev;
+      };
+      for (const s of blocked) {
+        if (gapAround(s) <= SUPPORT.maxSpan) continue; // neighbours carry it
+        const q = at(s);
+        self = { track: k, s: q.s, L, closed };
+        const st = straddle(q.x, q.y, q.h, q.z, q.p.index);
+        if (st) { st.s = q.s; sups.push(st); piers.push(st); } else fail(q);
+      }
+      // Extra supports where raised track spans too far.
+      const order = sups.slice().sort((a, b) => a.s - b.s);
+      const pairs = [];
+      for (let i = 0; i + 1 < order.length; i++) pairs.push([order[i], order[i + 1].s - order[i].s]);
+      if (closed && order.length) pairs.push([order[order.length - 1], L - order[order.length - 1].s + order[0].s]);
+      if (closed && !order.length) pairs.push([{ s: 0 }, L]);
+      for (const [a, gap] of pairs) {
+        if (gap <= SUPPORT.maxSpan + 1e-6) continue;
+        const n = Math.ceil(gap / SUPPORT.maxSpan) - 1, seg = gap / (n + 1);
+        for (let i = 1; i <= n; i++) {
+          const s = a.s + seg * i, q = at(s);
+          if (q.z <= SUPPORT.trackT) continue; // practically on the table
+          let pr = tryPier(s, Math.min(3, seg / 2 - 0.5));
+          if (!pr) { self = { track: k, s: q.s, L, closed }; pr = straddle(q.x, q.y, q.h, q.z, q.p.index); }
+          if (pr) piers.push(pr); else fail(q);
+        }
+      }
+    }
+    return { piers, unsupported, unsupportedAt };
   }
 
   // Distance from a point to a placed piece's centerline.
@@ -286,7 +470,7 @@
   }
 
   root.SlotGeom = {
-    DEG, TRACK, DEFAULT_SETTINGS, isCurve, normDeg, curveCenter, pieceLength, chord, laneLength,
+    DEG, TRACK, DEFAULT_SETTINGS, SUPPORT, isCurve, normDeg, curveCenter, pieceLength, chord, laneLength,
     pointAt, advance, samples, sampleCount, crossesAt, computeLayout, computeAll, totalTurn, findCurve, analyze, distanceTo,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -65,6 +65,15 @@ the folder with any static server, e.g. `python3 -m http.server`.
   to buy, support piers), lane lengths and design checks.
 - The working state is autosaved in the browser's local storage.
 
+- **Supports**: raised track gets a pier at each joint (and extra ones so no
+  raised stretch is longer than 12" unsupported). A pier that would stand on
+  lower track is turned diagonally (up to 45°, made longer to still span the
+  track) or slid up to 6" along the track to a clear spot; failing that it is
+  left out if its neighbours are within 12", or replaced by a straddling support
+  (legs either side of the lower track, crossbeam under the upper one, with
+  room for cars underneath), listed in the parts list as something to build.
+  Spots that still can't be supported are marked ✕ and flagged; the layout
+  finder rejects layouts with any.
 - **3D view**: the 2D | 3D switch on the toolbar shows the layout in 3D (view
   only; switch back to 2D to edit). The table, track (rails, slots, colored
   edges), bridges at true height and support piers are drawn with shadows;

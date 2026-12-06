@@ -67,9 +67,21 @@
       if (piersDrawn || opts.detail === false) return;
       piersDrawn = true;
       for (const pr of piers) {
-        const h = pr.h * G.DEG;
-        ctx.save(); ctx.translate(pr.x, pr.y); ctx.rotate(h);
-        ctx.fillStyle = '#9aa4ae'; ctx.fillRect(-0.5, -half - 0.6, 1, G.TRACK.width + 1.2);
+        ctx.save();
+        ctx.fillStyle = '#9aa4ae';
+        if (pr.kind === 'straddle') {
+          // Crossbeam over the lower track, with a leg each side.
+          const a = pr.legs[0], b = pr.legs[1];
+          ctx.strokeStyle = '#c9b48a'; ctx.lineWidth = 1; ctx.lineCap = 'butt';
+          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+          const s = G.SUPPORT.legSize;
+          ctx.fillStyle = '#d9c49a';
+          for (const l of pr.legs) ctx.fillRect(l.x - s / 2, l.y - s / 2, s, s);
+        } else {
+          ctx.translate(pr.x, pr.y); ctx.rotate((pr.h + (pr.rot || 0)) * G.DEG);
+          const len = pr.len || G.TRACK.width + 1.2;
+          ctx.fillRect(-0.5, -len / 2, 1, len);
+        }
         ctx.restore();
       }
     };
@@ -106,6 +118,14 @@
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
     }
     drawPiers();
+    // Raised track that can't be supported.
+    if (an && an.unsupportedAt && opts.detail !== false) {
+      ctx.strokeStyle = '#ff5252'; ctx.lineWidth = 0.6; ctx.lineCap = 'round';
+      for (const u of an.unsupportedAt) {
+        ctx.beginPath(); ctx.moveTo(u.x - 1.6, u.y - 1.6); ctx.lineTo(u.x + 1.6, u.y + 1.6);
+        ctx.moveTo(u.x - 1.6, u.y + 1.6); ctx.lineTo(u.x + 1.6, u.y - 1.6); ctx.stroke();
+      }
+    }
   }
 
   // Height labels at raised joints (screen-space text; `toScreen` maps world to CSS px).

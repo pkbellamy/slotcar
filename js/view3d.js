@@ -123,13 +123,27 @@
 
       // Support piers under raised joints.
       const pierMat = new THREE.MeshStandardMaterial({ color: '#9aa4ae', roughness: 0.7 });
-      for (const pr of comp.analysis.piers) {
-        const m = new THREE.Mesh(new THREE.BoxGeometry(1, G.TRACK.width + 1.2, pr.z), pierMat);
-        m.position.set(pr.x, pr.y, pr.z / 2);
-        m.rotation.z = pr.h * DEG;
+      const woodMat = new THREE.MeshStandardMaterial({ color: '#c9ae7c', roughness: 0.8 });
+      const add = (geo, mat, x, y, z, rz) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z); m.rotation.z = rz;
         m.castShadow = true; m.receiveShadow = true;
         this.group.add(m);
+      };
+      const S = G.SUPPORT;
+      for (const pr of comp.analysis.piers) {
+        if (pr.kind === 'straddle') {
+          // Crossbeam just under the upper track, a leg at each end down to the table.
+          const zb = pr.z - S.beamT / 2;
+          add(new THREE.BoxGeometry(pr.span, 1, S.beamT), woodMat, (pr.legs[0].x + pr.legs[1].x) / 2, (pr.legs[0].y + pr.legs[1].y) / 2, zb, pr.beamH * DEG);
+          for (const l of pr.legs) add(new THREE.BoxGeometry(S.legSize, S.legSize, pr.z - S.beamT), woodMat, l.x, l.y, (pr.z - S.beamT) / 2, pr.beamH * DEG);
+        } else {
+          add(new THREE.BoxGeometry(1, pr.len || G.TRACK.width + 1.2, pr.z), pierMat, pr.x, pr.y, pr.z / 2, (pr.h + (pr.rot || 0)) * DEG);
+        }
       }
+      // Raised track that can't be supported: a red ball under it.
+      const warnMat = new THREE.MeshStandardMaterial({ color: '#ff4d4d', emissive: '#7a1010' });
+      for (const u of comp.analysis.unsupportedAt || []) add(new THREE.SphereGeometry(0.9, 16, 12), warnMat, u.x, u.y, Math.max(0.9, u.z - 0.9), 0);
 
       // Light from the front-left, sized to the table.
       const cx = (tb.minX + tb.maxX) / 2, cy = (tb.minY + tb.maxY) / 2, R = Math.hypot(tb.w, tb.h) / 2 + 12;

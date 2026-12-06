@@ -619,12 +619,19 @@
       const virt = Object.values(this.computed.result.virtualDefs || {});
       const rows = this.state.inventory.concat(virt).filter(d => used[d.id])
         .map(d => ({ def: d, need: used[d.id], owned: d.owned, buy: Math.max(0, used[d.id] - d.owned) }));
-      const piers = {};
+      const piers = {}, straddles = {};
       for (const p of this.computed.analysis.piers) {
         const h = Math.round(p.z * 4) / 4;
-        piers[h] = (piers[h] || 0) + 1;
+        if (p.kind === 'straddle') {
+          const w = Math.ceil(p.span * 2) / 2, k = `${w}|${h}`;
+          straddles[k] = (straddles[k] || 0) + 1;
+        } else piers[h] = (piers[h] || 0) + 1;
       }
-      return { rows, piers: Object.entries(piers).map(([h, n]) => ({ h: +h, n })).sort((a, b) => a.h - b.h) };
+      return {
+        rows,
+        piers: Object.entries(piers).map(([h, n]) => ({ h: +h, n })).sort((a, b) => a.h - b.h),
+        straddles: Object.entries(straddles).map(([k, n]) => { const [w, h] = k.split('|'); return { w: +w, h: +h, n }; }).sort((a, b) => a.h - b.h || a.w - b.w),
+      };
     },
 
     issues() {
@@ -636,6 +643,7 @@
       if (analysis.off.size) out.push(['bad', `${analysis.off.size} piece(s) hang off the table`]);
       if (analysis.overlap.size) out.push(['bad', `${analysis.overlap.size} pieces overlap (cross only at a crossover or with ${this.state.settings.clearance}" clearance)`]);
       if (analysis.steep.size) out.push(['bad', `${analysis.steep.size} piece(s) steeper than ${this.state.settings.maxGrade}%`]);
+      if (analysis.unsupported.size) out.push(['bad', `${analysis.unsupportedAt.length} raised spot(s) can't be supported: no clear place for a pier (even diagonal) within reach, and no room for a straddling support. Marked ✕ on the plan.`]);
       if (analysis.unlevel.size) out.push(['bad', 'A crossover is not level (both passes must be flat and at the same height)']);
       if (analysis.unpaired.size) out.push(['warn', `${analysis.unpaired.size} crossover pass(es) not crossed: pass through it a second time at the crossing angle`]);
       const short = this.state.inventory.filter(d => (this.computed.used[d.id] || 0) > d.owned);
@@ -673,7 +681,9 @@
       const gradeBad = analysis.steep.size + analysis.unlevel.size;
       if (analysis.piers.length || gradeBad) {
         stat('Grades', gradeBad ? `${gradeBad} problem(s)` : 'OK ✓', gradeBad ? 'bad' : 'ok');
-        stat('Support piers', analysis.piers.length);
+        const nStr = analysis.piers.filter(p => p.kind === 'straddle').length, nDiag = analysis.piers.filter(p => p.rot).length;
+        stat('Support piers', `${analysis.piers.length - nStr}${nDiag ? ` (${nDiag} diagonal)` : ''}${nStr ? ` + ${nStr} straddling` : ''}`);
+        if (analysis.unsupported.size) stat('Supports', `${analysis.unsupportedAt.length} spot(s) unsupported`, 'bad');
       }
       const short = this.state.inventory.some(d => (this.computed.used[d.id] || 0) > d.owned) ||
         Object.keys(result.virtualDefs || {}).some(id => this.computed.used[id]);
@@ -777,6 +787,7 @@
             ${bom.rows.map(r => `<tr><td>${esc(r.def.name)}</td><td class="n">${r.need}</td><td class="n">${r.owned}</td>
               <td class="n ${r.buy ? 'buy' : ''}">${r.buy || '—'}</td></tr>`).join('')}
             ${bom.piers.map(p => `<tr><td>Support pier, ${p.h}" high</td><td class="n">${p.n}</td><td class="n">—</td><td class="n">—</td></tr>`).join('')}
+            ${bom.straddles.map(p => `<tr><td>Build: straddling support, ${p.w}" wide × ${p.h}" high (legs either side of the lower track)</td><td class="n">${p.n}</td><td class="n">—</td><td class="n">—</td></tr>`).join('')}
             </tbody></table>
           </div>
           <div>

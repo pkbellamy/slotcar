@@ -197,7 +197,9 @@
     const turn = new Float64Array(D), sLen = new Float64Array(D), sc = new Int32Array(D);
     const phase = new Int8Array(D), consumed = new Uint8Array(D);
     const orders = new Array(D), idx = new Int32Array(D), seq = new Array(D);
-    const cap2 = D * 64;
+    // Sample buffer: room for the longest piece at every depth, whatever its length.
+    const maxSamples = Math.max(1, ...defs.map(d => G.sampleCount(d, STEP)));
+    const cap2 = D * maxSamples + 1;
     const sx = new Float64Array(cap2), sy = new Float64Array(cap2), ss = new Float64Array(cap2), sOwn = new Int32Array(cap2);
     let grid = new Map();
     let depth = -1;

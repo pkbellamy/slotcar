@@ -125,3 +125,13 @@ input[type=text] { background: #15171a; color: #e6e6e6; border: 1px solid #3a3e4
 .part .del:hover { color: #ff8a80; background: none; }
 #editTable.on { background: #ffd23f; color: #111; border-color: #ffd23f; }
 #tableFt.bad { color: #ff6b6b; }
+
+#selection table.tracks { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
+#selection table.tracks th { text-align: left; font-weight: 600; color: #9aa3ad; border-bottom: 1px solid #2d3036; padding: 3px 4px; }
+#selection table.tracks td { padding: 4px; border-bottom: 1px solid #24272c; vertical-align: top; }
+#selection table.tracks .n { text-align: right; white-space: nowrap; }
+#selection table.tracks tr.cur td { background: rgba(255,210,63,.12); }
+#selection table.tracks tr.cur td:first-child { box-shadow: inset 3px 0 #ffd23f; }
+#selection .bad { color: #ff7a7a; }
+#selection .ok { color: #7ddc7a; }
+#selection table.tracks .nw { white-space: nowrap; }

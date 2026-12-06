@@ -27,7 +27,10 @@ the folder with any static server, e.g. `python3 -m http.server`.
   3" apart outside the track you design, with the same straights (each track gets
   its own terminal) and curves 3" larger in radius (3" smaller on reverse bends).
   Curve sizes the inventory lacks are flagged and listed as "to buy". Fit,
-  overlap and inventory checks cover every track.
+  overlap and inventory checks cover every track. Clicking a piece selects it on
+  every track; the selection panel lists each track's piece (length, grade, used
+  vs owned) and highlights the track you clicked. Outer-track pieces can't be
+  changed on their own: edit the inner track.
 - **Lane lengths**: every lane's length (including slopes), numbered from the
   inside out, and the spread between the longest and shortest.
 - **Manual editor**: add pieces after the selected piece (or at the open end),

@@ -179,7 +179,7 @@
         if (d >= G.TRACK.width / 2 + 0.3) continue;
         const z = maxZ(p);
         // Prefer the topmost piece, then the closest.
-        if (z > bz + 0.01 || (Math.abs(z - bz) <= 0.01 && d < bd)) { bd = d; bz = z; best = p.index; }
+        if (z > bz + 0.01 || (Math.abs(z - bz) <= 0.01 && d < bd)) { bd = d; bz = z; best = p.index; this.hitTrack = p.track || 0; }
       }
       return best;
     }
@@ -204,7 +204,7 @@
         return;
       }
       const hit = e.button === 0 ? this.hitTest(pt) : -1;
-      this.drag = { mode: hit >= 0 ? 'move' : 'pan', x: e.clientX, y: e.clientY, moved: false, hit,
+      this.drag = { mode: hit >= 0 ? 'move' : 'pan', x: e.clientX, y: e.clientY, moved: false, hit, track: this.hitTrack || 0,
         view: { ...this.view }, start: { ...this.app.state.layout.start } };
       this.canvas.style.cursor = 'grabbing';
       e.preventDefault();
@@ -253,7 +253,7 @@
         else this.app.commitTable(false);
         return;
       }
-      if (!d.moved) this.app.select(d.hit);
+      if (!d.moved) this.app.select(d.hit, d.track);
       else if (d.mode === 'move') this.app.commit();
     }
 
@@ -324,6 +324,12 @@
         ctx.globalAlpha = 0.35;
         for (const q of sels) strokePiece(ctx, q, 0, G.TRACK.width + 0.8, '#ffd23f');
         ctx.globalAlpha = 1;
+        // With several tracks, outline the one that was clicked.
+        const clicked = sels.length > 1 && sels.find(q => (q.track || 0) === (app.selTrack || 0));
+        if (clicked) {
+          const hw = (G.TRACK.width + 0.8) / 2;
+          for (const o of [hw, -hw]) strokePiece(ctx, clicked, o, 0.35, '#ffd23f');
+        }
       }
 
       // Insertion point marker: where the next piece will attach.

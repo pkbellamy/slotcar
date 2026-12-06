@@ -107,9 +107,11 @@
       this.restore(this.future.pop());
     },
 
-    select(i) {
+    select(i, track) {
       const n = this.state.layout.pieces.length;
       this.state.selected = i >= 0 && i < n ? i : -1;
+      // The track whose copy was clicked (0 = inner); kept when selecting from the keyboard.
+      if (track !== undefined) this.selTrack = track;
       this.refresh();
     },
 
@@ -644,6 +646,30 @@
       $('status').innerHTML = rows.join('');
     },
 
+    // Per-track view of the selected piece (read-only: outer tracks always copy the
+    // inner one, with curve radii shifted to stay 3" apart).
+    trackBreakdown(i) {
+      const res = this.computed.result, K = res.K || 1;
+      if (K < 2) return '';
+      const sel = Math.min(K - 1, this.selTrack || 0), used = this.computed.used;
+      const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+      const rows = res.tracks.map((t, k) => {
+        const q = t.placed.find(x => x.index === i);
+        if (!q) return '';
+        const d = q.def, L = G.pieceLength(d), grade = (Math.abs(q.z1 - q.z0) / L) * 100;
+        const lanes = `${k * 2 + 1}–${k * 2 + 2}`;
+        const u = used[d.id] || 0, own = d.virtual ? 0 : d.owned || 0;
+        const tight = q.track && G.isCurve(d) && d.radius <= G.TRACK.width / 2 + 0.01;
+        const stock = d.virtual ? '<span class="bad">not in inventory</span>' : tight ? '<span class="bad">too tight</span>'
+          : `<span class="${u > own ? 'bad' : 'ok'}">${u}/${own}</span>`;
+        return `<tr class="${k === sel ? 'cur' : ''}"><td><b>${k + 1}</b><br><span class="hint nw">lanes ${lanes}</span></td>` +
+          `<td>${esc(d.name || d.id)}</td><td class="n">${r2(L)}"</td><td class="n">${grade.toFixed(1)}%</td><td class="n">${stock}</td></tr>`;
+      }).join('');
+      return `<table class="tracks"><thead><tr><th>Track</th><th>Piece</th><th class="n">Length</th><th class="n">Grade</th><th class="n" title="Pieces of this type the whole layout uses / pieces you own">Used/own</th></tr></thead>
+        <tbody>${rows}</tbody></table>
+        <p class="hint">Track 1 is the inner track. Highlighted: the track you clicked. Outer tracks always copy the inner one (curves 3" larger or smaller); change the piece on the inner track.</p>`;
+    },
+
     renderSelection() {
       const i = this.state.selected, box = $('selection');
       const p = this.state.layout.pieces[i];
@@ -668,7 +694,8 @@
           <label>Height at end <input id="selZ" type="number" min="0" step="0.25" value="${placed.z1}"> in</label>
           <span class="hint">starts at ${r2(placed.z0)}" · grade ${grade.toFixed(1)}%</span>
         </div>
-        <div class="btns"><button id="selBridge" title="Raise this piece to ${this.state.settings.clearance}&quot; and ramp the track on both sides">Make bridge here</button></div>`;
+        <div class="btns"><button id="selBridge" title="Raise this piece to ${this.state.settings.clearance}&quot; and ramp the track on both sides">Make bridge here</button></div>
+        ${this.trackBreakdown(i)}`;
       box.querySelector('.sel-name').textContent = d.name;
       if ($('selFlip')) $('selFlip').onclick = () => this.flipSelected();
       $('selDel').onclick = () => this.removeSelected();

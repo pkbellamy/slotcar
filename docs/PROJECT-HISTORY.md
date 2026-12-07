@@ -153,3 +153,6 @@ Each step below was a user request; the commit is in brackets.
 - Table cut-outs, angled edges and curves in the UI.
 - Editing in 3D, or a split 2D and 3D view.
 - Move the test scripts into the repo as an automated suite.
+- **More track pieces** (lane changer, banked curves, lap counter): research started,
+  see [TRACK-PIECE-RESEARCH.md](TRACK-PIECE-RESEARCH.md). It is incomplete: the primary
+  sources could not be read.

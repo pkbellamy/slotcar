@@ -19,7 +19,7 @@
           <select id="tablePreset" title="Replace the table with a preset shape">
             <option value="">Start from a preset…</option>
           </select>
-          <button id="editTable" title="Drag table sections on the canvas; edges snap together">Edit on canvas</button>
+          <button id="editTable" title="Open the Table view to build the table by dragging shapes">Table view</button>
         </div>
         <div id="tableParts"></div>
         <button id="addPart" class="link">+ Add section</button>
@@ -54,24 +54,32 @@
 
     <section id="center">
       <div id="toolbar">
-        <span class="seg" title="Switch between the 2D editor and a 3D view">
-          <button id="view2d" class="on">2D</button><button id="view3d">3D</button>
+        <span class="seg" title="Build the table, edit the track in 2D, or look at it in 3D">
+          <button id="viewTable">Table</button><button id="view2d" class="on">2D</button><button id="view3d">3D</button>
         </span>
         <span class="sep"></span>
         <button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
         <button id="redo" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
         <span class="sep"></span>
-        <button id="rotL" title="Rotate layout 45° counter-clockwise">⟲ 45°</button>
-        <button id="rotR" title="Rotate layout 45° clockwise">⟳ 45°</button>
-        <button id="centerBtn" title="Center the layout on the table">Center on table</button>
-        <span class="sep"></span>
+        <button class="trk" id="rotL" title="Rotate layout 45° counter-clockwise">⟲ 45°</button>
+        <button class="trk" id="rotR" title="Rotate layout 45° clockwise">⟳ 45°</button>
+        <button class="trk" id="centerBtn" title="Center the layout on the table">Center</button>
+        <span class="sep trk"></span>
         <button id="fit" title="Fit table in view">Fit view</button>
-        <button id="flatten" title="Set every piece back to table level">Flatten</button>
-        <button id="clear" title="Remove all pieces">Clear</button>
+        <button class="trk" id="flatten" title="Set every piece back to table level">Flatten</button>
+        <button class="trk" id="clear" title="Remove all pieces">Clear</button>
         <span class="sep"></span>
         <button id="print" title="Print the layout diagram and parts list">🖨 Print</button>
       </div>
       <div id="canvasWrap"><canvas id="canvas"></canvas>
+        <div id="tblBar" hidden>
+          <span class="pal-label">Drag onto the table:</span>
+          <span id="palette"></span>
+          <label title="Moves and resizes snap to this grid (hold Alt to place freely)">Snap
+            <select id="tblSnap"><option value="1">1"</option><option value="0.5">½"</option></select>
+          </label>
+        </div>
+        <div id="tblProps" hidden></div>
         <div id="v3dBar" hidden>
           <span class="seg">
             <button id="v3dOrbit" class="on" title="Look around the table">Orbit</button><button id="v3dRide" title="Ride along a lane at car height">Ride</button>
@@ -86,6 +94,9 @@
       </div>
       <p class="hint footer-hint" id="hint3d" hidden>3D view (view only) · <b>Orbit:</b> drag to rotate · right-drag or Shift-drag to pan · scroll to zoom ·
         <b>Ride:</b> drag to look around · double-click to look ahead · scroll to change speed · switch back to 2D to edit</p>
+      <p class="hint footer-hint" id="hintTable" hidden><b>Table view:</b> drag a shape from the bar onto the table, or click it to add one in the middle ·
+        click a part to select it (Shift adds more) · drag to move · drag the yellow handles to resize · parts snap to the grid and to each other's edges, hold <kbd>Alt</kbd> to place freely ·
+        <kbd>←</kbd><kbd>↑</kbd><kbd>→</kbd><kbd>↓</kbd> nudge · <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicate · <kbd>Del</kbd> delete · your track shows faintly</p>
       <p class="hint footer-hint" id="hint2d">Click a piece to select it · drag track to move the layout · drag empty space to pan · scroll to zoom ·
         <kbd>Del</kbd> remove · <kbd>F</kbd> flip curve · <kbd>←</kbd><kbd>→</kbd> select prev/next · <kbd>Esc</kbd> deselect (add at end) · <kbd>PgUp</kbd><kbd>PgDn</kbd> raise/lower joint</p>
     </section>
@@ -171,6 +182,7 @@
   <script src="js/geometry.js"></script>
   <script src="js/catalog.js"></script>
   <script src="js/generator.js"></script>
+  <script src="js/tableview.js"></script>
   <script src="js/editor.js"></script>
   <script src="js/vendor/three.min.js"></script>
   <script src="js/view3d.js"></script>

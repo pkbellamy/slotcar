@@ -165,3 +165,22 @@ rectangle tables; that's the regression check before any UI work.
   table (circle, rounded cut-out, rotated part). The 2D view, print and 3D view
   draw the real outline, holes included. The table panel still lists only
   rectangles until phase 2 replaces it.
+- **Phase 2 (Table view basics): done.** A Table tab beside 2D and 3D
+  (`js/tableview.js` plus the Table section of `js/app.js`):
+  - A palette bar: Section, Cut-out, L, U and T. Drag one onto the canvas (a ghost
+    shows where it lands, snapped) or click it to add one in the middle of the view.
+  - Selection: click, or Shift-click to add or remove a part; Ctrl+A selects all;
+    where parts overlap, a click picks the smallest (so cut-outs can be picked).
+  - Move by dragging (the whole selection), nudge with the arrow keys (Shift for
+    6 steps), and resize plain or rounded rectangles with eight handles (min 3").
+  - Snapping: grid (1" default, ½" option, saved in settings), other parts' edges
+    with magenta guide lines, and the origin axes; Alt places freely.
+  - Properties panel: section or cut-out, X/Y/width/depth (centre and radius for
+    circles), duplicate (placed alongside), delete, send back, bring forward; the
+    whole table's size, area and part counts; warnings for parts not touching the
+    rest, parts narrower than 4" and track pieces now off the table.
+  - The current track is drawn faintly. Undo and redo cover every change (a burst
+    of arrow-key nudges is one step). The left panel keeps the number list, now
+    also listing non-rectangular parts and cut-outs.
+  - Rotated rectangles, circles and polygons can be selected, moved and edited by
+    number where they have fields; their handles come in phase 3.

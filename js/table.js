@@ -328,6 +328,20 @@
     return false;
   }
 
+  // Area inside the outline (square inches).
+  function area(t) {
+    return outline(t).reduce((a, poly) => a + poly.reduce((b, ring, k) => b + (k ? -1 : 1) * Math.abs(signedArea(ring)), 0), 0);
+  }
+  // A copy of a part moved by dx, dy (same id); clonePart gives the copy a new id.
+  const r2 = v => Math.round(v * 100) / 100;
+  function translate(p, dx, dy) {
+    const q = JSON.parse(JSON.stringify(p));
+    if (Array.isArray(q.points)) q.points = q.points.map(([x, y]) => [r2(x + dx), r2(y + dy)]);
+    else { q.x = r2(q.x + dx); q.y = r2(q.y + dy); }
+    return q;
+  }
+  const clonePart = (p, dx, dy) => Object.assign(translate(p, dx || 0, dy || 0), { id: newId() });
+
   function describe(t) {
     const b = bounds(t), n = adds(t).length;
     return n === 1 ? `${r1(b.w)}" × ${r1(b.h)}"` : `${r1(b.w)}" × ${r1(b.h)}" overall, ${n} sections`;
@@ -335,6 +349,6 @@
 
   root.SlotTable = {
     PART_TYPES, PRESETS, rect, fromPreset, normalize, contains, bounds, corners, edges, fitsTrack, distanceToEdge,
-    trace, traceOutline, outline, disconnected, describe,
+    trace, traceOutline, outline, disconnected, describe, area, translate, clonePart,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

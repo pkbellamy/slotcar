@@ -7,6 +7,7 @@
   const $ = id => document.getElementById(id);
   const clone = o => JSON.parse(JSON.stringify(o));
   const r2 = v => Math.round(v * 100) / 100;
+  const r1 = v => Math.round(v * 10) / 10;
 
   function defaultState() {
     return {
@@ -21,7 +22,7 @@
 
   const app = {
     state: null, computed: null, history: [], future: [], editor: null,
-    tableEdit: false, selPart: -1,
+    tableEdit: false, selParts: [], view: '2d',
 
     init() {
       // Hosted as a claude.ai artifact, file saves go through the downloads capability.
@@ -75,6 +76,7 @@
       this.renderStatus();
       this.renderSelection();
       this.editor.draw();
+      this.renderTableProps();
       if (this.view3d && this.view3d.active) this.view3d.rebuild();
       $('undo').disabled = !this.history.length;
       $('redo').disabled = !this.future.length;
@@ -87,7 +89,7 @@
       const tableChanged = JSON.stringify(h.table) !== JSON.stringify(this.state.table);
       this.state.layout = h.layout; this.state.table = h.table;
       this.state.selected = -1;
-      if (this.selPart >= this.state.table.parts.length) this.selPart = -1;
+      this.selParts = this.selParts.filter(i => i < this.state.table.parts.length);
       this.renderTableParts();
       this.commit();
       if (tableChanged) this.editor.draw();
@@ -256,25 +258,17 @@
 
     // ---- Table shape --------------------------------------------------------
 
-    setTableEdit(on) {
-      this.tableEdit = on;
-      if (on) this.state.selected = -1;
-      else this.selPart = -1;
-      $('editTable').classList.toggle('on', on);
-      $('editTable').textContent = on ? 'Done editing' : 'Edit on canvas';
-      this.renderTableParts();
-      this.refresh();
-    },
-    selectPart(i) {
-      this.selPart = i;
+    setTableEdit(on) { this.setView(on ? 'table' : '2d'); },
+    tableSnap() { return +this.state.settings.tableSnap === 0.5 ? 0.5 : 1; },
+    setPartSelection(sel) {
+      this.selParts = [...new Set(sel)].filter(i => i >= 0 && i < this.state.table.parts.length);
       this.renderTableParts();
       this.editor.draw();
     },
-    movePart(i, x, y) {
-      const p = this.state.table.parts[i];
-      if (!p) return;
-      p.x = x; p.y = y;
-      this.refresh();
+    selectPart(i) { this.setPartSelection(i >= 0 ? [i] : []); },
+    // During a drag (live) only recompute and redraw; otherwise save too.
+    tableChanged(live) {
+      if (live) this.refresh(); else this.commitTable(false);
     },
     // Save and redraw after a table change. Sections may sit anywhere, including
     // at negative coordinates; nothing is shifted back to the origin.
@@ -283,45 +277,198 @@
       this.commit();
       if (fit) this.editor.fit();
     },
+    // Problem parts, by index: not joined to the rest, or too narrow for track.
+    tableFlags() {
+      const t = this.state.table;
+      if (this._flags && this._flags.sig === JSON.stringify(t.parts)) return this._flags;
+      const loose = new Set(T.disconnected(t).map(p => t.parts.indexOf(p)));
+      const thin = new Set();
+      t.parts.forEach((p, i) => {
+        if (p.op === 'cut') return;
+        const b = T.PART_TYPES[p.type].bounds(p);
+        if (Math.min(b.maxX - b.minX, b.maxY - b.minY) < G.TRACK.width + 1) thin.add(i);
+      });
+      this._flags = { sig: JSON.stringify(t.parts), loose, thin };
+      return this._flags;
+    },
     setPart(i, key, v) {
       const p = this.state.table.parts[i];
       if (!p || !isFinite(v)) return;
       if ((key === 'w' || key === 'h') && v < 3) v = 3;
+      if ((key === 'r') && v < 1) v = 1;
       if (p[key] === v) return;
       this.pushHistory();
       p[key] = r2(v);
       this.commitTable(false);
     },
+    setPartOp(idx, op) {
+      const parts = this.state.table.parts;
+      if (idx.every(i => parts[i].op === op)) return;
+      if (op === 'cut' && parts.every((p, i) => p.op === 'cut' || idx.includes(i))) {
+        this.notify('The table needs at least one section that adds area.', 'bad'); return;
+      }
+      this.pushHistory();
+      for (const i of idx) parts[i].op = op;
+      this.commitTable(false);
+    },
+    addParts(parts) {
+      this.pushHistory();
+      const t = this.state.table, n = t.parts.length;
+      t.parts.push(...parts);
+      this.selParts = parts.map((_, k) => n + k);
+      this.commitTable(false);
+    },
     addPart() {
       const b = T.bounds(this.state.table);
-      this.pushHistory();
-      this.state.table.parts.push(T.rect(b.maxX, b.minY, 24, Math.min(24, b.h || 24)));
-      this.selPart = this.state.table.parts.length - 1;
-      this.commitTable(true);
+      this.addParts([T.rect(b.maxX, b.minY, 24, Math.min(24, b.h || 24))]);
+      this.editor.fit();
     },
-    removePart(i) {
-      if (this.state.table.parts.length < 2) return;
+    removeParts(idx) {
+      const t = this.state.table, drop = new Set(idx);
+      if (!drop.size) return;
+      if (!t.parts.some((p, i) => !drop.has(i) && p.op !== 'cut')) {
+        this.notify('The table needs at least one section, so the last one stays.', 'bad'); return;
+      }
       this.pushHistory();
-      this.state.table.parts.splice(i, 1);
-      this.selPart = -1;
-      this.commitTable(true);
+      t.parts = t.parts.filter((_, i) => !drop.has(i));
+      this.selParts = [];
+      this.commitTable(false);
+    },
+    removePart(i) { this.removeParts([i]); },
+    // Copies go right next to the originals (to their right), ready to move.
+    duplicateParts(idx) {
+      if (!idx.length) return;
+      const src = idx.map(i => this.state.table.parts[i]);
+      const b = SlotTableView.groupBounds(src);
+      this.addParts(src.map(p => T.clonePart(p, b.maxX - b.minX, 0)));
+    },
+    nudgeParts(idx, dx, dy) {
+      if (!idx.length) return;
+      if (!this.nudging) this.pushHistory();
+      clearTimeout(this.nudging); this.nudging = setTimeout(() => { this.nudging = null; }, 600); // one undo step per burst
+      for (const i of idx) this.state.table.parts[i] = T.translate(this.state.table.parts[i], dx, dy);
+      this.commitTable(false);
+    },
+    // Move a part up (toward the end, drawn and numbered last) or down the list.
+    reorderPart(i, by) {
+      const parts = this.state.table.parts, j = Math.max(0, Math.min(parts.length - 1, i + by));
+      if (i === j) return;
+      this.pushHistory();
+      const [p] = parts.splice(i, 1); parts.splice(j, 0, p);
+      this.selParts = [j];
+      this.commitTable(false);
     },
     applyPreset(key) {
       if (!T.PRESETS[key]) return;
       this.pushHistory();
       this.state.table = T.fromPreset(key);
-      this.selPart = -1;
+      this.selParts = [];
       this.commitTable(true);
       if (this.computed.result.placed.length) this.centerOnTable(false);
+    },
+
+    // Palette buttons above the canvas: drag onto the table, or click to add in the middle.
+    buildPalette() {
+      const box = $('palette'), V = SlotTableView;
+      const icon = parts => {
+        const b = V.groupBounds(parts), k = Math.min(20 / (b.maxX - b.minX), 14 / (b.maxY - b.minY));
+        const r = parts.map(p => `<rect x="${1 + (p.x - b.minX) * k}" y="${1 + (b.maxY - p.y - p.h) * k}" width="${p.w * k}" height="${p.h * k}"
+          fill="${p.op === 'cut' ? 'none' : '#4f8a5b'}" stroke="${p.op === 'cut' ? '#f0c08a' : '#8fb996'}" stroke-width="1" ${p.op === 'cut' ? 'stroke-dasharray="2 1.5"' : ''}/>`).join('');
+        return `<svg viewBox="0 0 22 16" aria-hidden="true">${r}</svg>`;
+      };
+      for (const [key, it] of Object.entries(V.PALETTE)) {
+        const btn = document.createElement('button');
+        btn.className = 'pal' + (key === 'cut' ? ' cut' : '');
+        btn.draggable = true; btn.title = it.title + ' · drag onto the table, or click to add';
+        btn.innerHTML = `${icon(it.make())}<span>${it.label}</span>`;
+        btn.addEventListener('dragstart', e => {
+          this.editor.paletteKey = key;
+          e.dataTransfer.setData('application/x-slot-part', key);
+          e.dataTransfer.effectAllowed = 'copy';
+        });
+        btn.addEventListener('dragend', () => { this.editor.paletteKey = null; this.editor.tool.dragEnd(); });
+        btn.onclick = () => {
+          const ed = this.editor, c = { x: (ed.w / 2 - 130 - ed.view.ox) / ed.view.s, y: (ed.view.oy - ed.h / 2) / ed.view.s };
+          this.addParts(ed.tool.place(key, c, false));
+        };
+        box.appendChild(btn);
+      }
+      const snap = $('tblSnap');
+      snap.value = String(this.tableSnap());
+      snap.onchange = () => { this.state.settings.tableSnap = +snap.value; this.save(); };
+    },
+
+    // Properties of the selected parts, or a summary of the table when none is selected.
+    renderTableProps() {
+      const box = $('tblProps');
+      if (!this.tableEdit) return;
+      if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return; // don't disturb typing
+      const t = this.state.table, sel = this.selParts, flags = this.tableFlags();
+      const b = T.bounds(t), area = T.area(t), n = t.parts.filter(p => p.op !== 'cut').length, cuts = t.parts.length - n;
+      const an = this.computed.analysis, off = an.off ? an.off.size : 0, pieces = this.computed.result.placed.length;
+      const nm = i => `#${i + 1}`;
+      let h = '';
+      const name = p => p.op === 'cut' ? 'Cut-out' : 'Section';
+      const shape = p => ({ rect: p.angle ? 'rotated rectangle' : p.r ? 'rounded rectangle' : 'rectangle', poly: 'polygon', circle: p.start === undefined ? 'circle' : 'arc' }[p.type]);
+      if (sel.length === 1) {
+        const i = sel[0], p = t.parts[i];
+        h += `<h3>${nm(i)} ${name(p)} <span class="hint">(${shape(p)})</span></h3>
+          <span class="seg"><button data-op="add" class="${p.op !== 'cut' ? 'on' : ''}" title="This part adds table area">Section</button><button data-op="cut" class="${p.op === 'cut' ? 'on' : ''}" title="This part removes area (a hole or notch)">Cut-out</button></span>`;
+        const fields = p.type === 'rect' ? [['x', 'X (left)'], ['y', 'Y (bottom)'], ['w', 'Width'], ['h', 'Depth']]
+          : p.type === 'circle' ? [['x', 'Centre X'], ['y', 'Centre Y'], ['r', 'Radius']] : [];
+        if (fields.length) h += `<div class="grid">${fields.map(([k, l]) => `<label for="tp_${k}">${l}</label><input id="tp_${k}" type="number" step="${this.tableSnap()}" data-k="${k}" value="${p[k]}">`).join('')}</div>`;
+        else h += `<p class="hint">${T.PART_TYPES[p.type].describe(p)}. Its points can be edited in a later version; it can be moved now.</p>`;
+        if (p.type === 'rect' && (p.angle || p.r)) h += `<p class="hint">${p.angle ? `Rotated ${p.angle}°. ` : ''}${p.r ? `${p.r}" corners. ` : ''}Rotation and corner handles come in the next update.</p>`;
+        h += `<div class="btns"><button data-act="dup" title="Copy it, placed alongside (Ctrl+D)">Duplicate</button><button data-act="del" class="danger" title="Delete (Del)">Delete</button>
+          <button data-act="back" title="Move earlier in the list" ${i === 0 ? 'disabled' : ''}>Send back</button><button data-act="fwd" title="Move later in the list" ${i === t.parts.length - 1 ? 'disabled' : ''}>Bring forward</button></div>`;
+        if (flags.loose.has(i)) h += `<p class="bad">This section doesn't touch the rest of the table.</p>`;
+        if (flags.thin.has(i)) h += `<p class="warn">Narrower than ${G.TRACK.width + 1}": too thin to carry track.</p>`;
+      } else if (sel.length > 1) {
+        const ops = new Set(sel.map(i => t.parts[i].op === 'cut' ? 'cut' : 'add'));
+        h += `<h3>${sel.length} parts selected</h3>
+          <span class="seg"><button data-op="add" class="${ops.size === 1 && ops.has('add') ? 'on' : ''}">Sections</button><button data-op="cut" class="${ops.size === 1 && ops.has('cut') ? 'on' : ''}">Cut-outs</button></span>
+          <div class="btns"><button data-act="dup">Duplicate</button><button data-act="del" class="danger">Delete</button></div>
+          <p class="hint">Drag any of them to move them together; Shift-click to add or remove one.</p>`;
+      } else {
+        h += `<h3>Table</h3><p class="hint">Click a part to edit it, or drag a shape from the bar above onto the table.</p>`;
+      }
+      h += `<h3 style="margin-top:12px">Whole table</h3>
+        <div class="kv"><span>Size</span><span>${r1(b.w)}" × ${r1(b.h)}" (${E.fmtFt(b.w)} × ${E.fmtFt(b.h)})</span></div>
+        <div class="kv"><span>Area</span><span>${(area / 144).toFixed(1)} sq ft</span></div>
+        <div class="kv"><span>Parts</span><span>${n} section${n === 1 ? '' : 's'}${cuts ? `, ${cuts} cut-out${cuts === 1 ? '' : 's'}` : ''}</span></div>`;
+      if (flags.loose.size) h += `<p class="bad">${[...flags.loose].map(nm).join(', ')} ${flags.loose.size === 1 ? "doesn't" : "don't"} touch the rest of the table.</p>`;
+      if (flags.thin.size) h += `<p class="warn">${[...flags.thin].map(nm).join(', ')} ${flags.thin.size === 1 ? 'is' : 'are'} too thin to carry track.</p>`;
+      if (pieces) h += off ? `<p class="warn">${off} track piece${off === 1 ? ' is' : 's are'} now off the table (shown in the 2D view).</p>`
+        : `<p class="ok" style="margin:6px 0 0">Your track still fits.</p>`;
+      box.innerHTML = h;
+      box.querySelectorAll('input[data-k]').forEach(inp => inp.addEventListener('change', () => {
+        this.setPart(sel[0], inp.dataset.k, parseFloat(inp.value)); inp.blur(); this.renderTableProps();
+      }));
+      box.querySelectorAll('button[data-op]').forEach(btn => btn.onclick = () => this.setPartOp(sel, btn.dataset.op));
+      box.querySelectorAll('button[data-act]').forEach(btn => btn.onclick = () => {
+        const a = btn.dataset.act;
+        if (a === 'dup') this.duplicateParts(sel);
+        else if (a === 'del') this.removeParts(sel);
+        else this.reorderPart(sel[0], a === 'fwd' ? 1 : -1);
+      });
     },
     renderTableParts() {
       const box = $('tableParts'), t = this.state.table;
       box.innerHTML = '';
       t.parts.forEach((p, i) => {
-        if (p.type !== 'rect') return;
         const row = document.createElement('div');
-        row.className = 'part' + (i === this.selPart ? ' sel' : '');
-        row.innerHTML = `<span class="no" title="Select">#${i + 1}</span>
+        row.className = 'part' + (this.selParts.includes(i) ? ' sel' : '') + (p.op === 'cut' ? ' cut' : '');
+        if (p.type !== 'rect' || p.angle || p.r) {
+          // Other shapes are edited in the Table view; list them here.
+          row.innerHTML = `<span class="no" title="Select">#${i + 1}</span><span class="kind">${p.op === 'cut' ? 'cut-out: ' : ''}${esc(T.PART_TYPES[p.type].describe(p))}</span>
+            ${t.parts.length > 1 ? '<button class="del" title="Remove">✕</button>' : ''}`;
+          row.querySelector('.no').onclick = () => this.selectPart(i);
+          const del = row.querySelector('.del');
+          if (del) del.onclick = () => this.removePart(i);
+          box.appendChild(row);
+          return;
+        }
+        row.innerHTML = `<span class="no" title="${p.op === 'cut' ? 'Cut-out · select' : 'Select'}">${p.op === 'cut' ? '✂' : '#'}${i + 1}</span>
           <input type="number" step="0.5" min="3" data-k="w" title="Width (in)"><span class="x">×</span>
           <input type="number" step="0.5" min="3" data-k="h" title="Depth (in)"><span class="x">at</span>
           <input type="number" step="0.5" data-k="x" title="X position (in)"><span class="x">,</span>
@@ -330,19 +477,24 @@
         row.querySelectorAll('input').forEach(inp => {
           inp.value = p[inp.dataset.k];
           inp.addEventListener('change', () => this.setPart(i, inp.dataset.k, parseFloat(inp.value)));
-          inp.addEventListener('focus', () => { if (this.selPart !== i) { this.selPart = i; this.editor.draw(); box.querySelectorAll('.part').forEach((r, k) => r.classList.toggle('sel', k === i)); } });
+          inp.addEventListener('focus', () => {
+            if (this.selParts.length === 1 && this.selParts[0] === i) return;
+            this.selParts = [i]; this.editor.draw(); this.renderTableProps();
+            box.querySelectorAll('.part').forEach((r, k) => r.classList.toggle('sel', k === i));
+          });
         });
         row.querySelector('.no').onclick = () => this.selectPart(i);
         const del = row.querySelector('.del');
         if (del) del.onclick = () => this.removePart(i);
         box.appendChild(row);
       });
-      const loose = T.disconnected(t);
+      const loose = [...this.tableFlags().loose];
       const ft = $('tableFt');
       ft.textContent = loose.length
-        ? `Section ${loose.map(p => '#' + (t.parts.indexOf(p) + 1)).join(', ')} doesn't touch the rest of the table.`
+        ? `Section ${loose.map(i => '#' + (i + 1)).join(', ')} doesn't touch the rest of the table.`
         : `${T.describe(t)} · width × depth at x, y (inches)`;
       ft.classList.toggle('bad', loose.length > 0);
+      this.renderTableProps();
     },
 
     notify(msg, kind) {
@@ -458,8 +610,9 @@
     // ---- 3D view ------------------------------------------------------------------
 
     bindView3d() {
-      $('view2d').onclick = () => this.setView3d(false);
-      $('view3d').onclick = () => this.setView3d(true);
+      $('viewTable').onclick = () => this.setView('table');
+      $('view2d').onclick = () => this.setView('2d');
+      $('view3d').onclick = () => this.setView('3d');
       $('v3dOrbit').onclick = () => { this.view3d.setMode('orbit'); this.syncView3dUI(); };
       $('v3dRide').onclick = () => { this.view3d.setMode('ride'); this.syncView3dUI(); };
       $('v3dReset').onclick = () => { this.view3d.resetView(); this.syncView3dUI(); };
@@ -467,15 +620,30 @@
       $('v3dLane').onchange = e => { this.view3d.ride.lane = +e.target.value; this.view3d.buildRidePath(); this.view3d.dirty = true; };
       $('v3dSpeed').oninput = e => { this.view3d.ride.speed = +e.target.value; this.syncView3dUI(); };
     },
-    setView3d(on) {
-      if (on && !this.view3d) this.view3d = new SlotView3D.View3D($('canvasWrap'), this);
-      if (on && !this.view3d.show(true)) { this.notify('The 3D view needs WebGL, which this browser has turned off.', 'bad'); return; }
-      if (!on && this.view3d) this.view3d.show(false);
-      this.is3d = on;
-      $('canvas').style.display = on ? 'none' : '';
-      $('v3dBar').hidden = !on; $('hint3d').hidden = !on; $('hint2d').hidden = on;
-      $('view2d').classList.toggle('on', !on); $('view3d').classList.toggle('on', on);
-      if (on) this.syncView3dUI(); else this.editor.resize(true);
+    setView3d(on) { this.setView(on ? '3d' : '2d'); },
+    // Table: build the table (track shown faintly) · 2D: edit the track · 3D: look around.
+    setView(mode) {
+      if (mode === '3d' && !this.view3d) this.view3d = new SlotView3D.View3D($('canvasWrap'), this);
+      if (mode === '3d' && !this.view3d.show(true)) { this.notify('The 3D view needs WebGL, which this browser has turned off.', 'bad'); return; }
+      if (mode !== '3d' && this.view3d) this.view3d.show(false);
+      const was = this.view;
+      this.view = mode; this.is3d = mode === '3d';
+      this.tableEdit = mode === 'table';
+      if (this.tableEdit) { this.state.selected = -1; this.pickingTerm = false; this.syncTermUI(); }
+      else this.selParts = [];
+      document.body.classList.toggle('mode-table', this.tableEdit);
+      $('canvas').style.display = this.is3d ? 'none' : '';
+      $('v3dBar').hidden = !this.is3d; $('hint3d').hidden = !this.is3d;
+      $('tblBar').hidden = !this.tableEdit; $('tblProps').hidden = !this.tableEdit; $('hintTable').hidden = !this.tableEdit;
+      $('hint2d').hidden = mode !== '2d';
+      $('viewTable').classList.toggle('on', this.tableEdit);
+      $('view2d').classList.toggle('on', mode === '2d'); $('view3d').classList.toggle('on', this.is3d);
+      $('editTable').classList.toggle('on', this.tableEdit);
+      $('editTable').textContent = this.tableEdit ? 'Done editing table' : 'Table view';
+      this.renderTableParts();
+      this.refresh();
+      if (this.is3d) this.syncView3dUI();
+      else { this.editor.resize(false); if ((was === 'table') !== this.tableEdit) this.editor.fit(); else this.editor.draw(); }
     },
     syncView3dUI() {
       const v = this.view3d;
@@ -904,7 +1072,8 @@
         const o = document.createElement('option'); o.value = k; o.textContent = v.label; preset.appendChild(o);
       }
       preset.addEventListener('change', () => { this.applyPreset(preset.value); preset.value = ''; });
-      $('editTable').onclick = () => this.setTableEdit(!this.tableEdit);
+      $('editTable').onclick = () => this.setView(this.tableEdit ? '2d' : 'table');
+      this.buildPalette();
       $('addPart').onclick = () => this.addPart();
       const updSettings = () => {
         const s = this.state.settings;
@@ -1019,17 +1188,23 @@
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.shiftKey ? this.redo() : this.undo(); e.preventDefault(); }
         else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { this.redo(); e.preventDefault(); }
         else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') { this.print(); e.preventDefault(); }
-        else if (e.key === 'Delete' || e.key === 'Backspace') {
-          if (this.tableEdit) { if (this.selPart >= 0) this.removePart(this.selPart); } else this.removeSelected();
+        else if (e.key === 'Escape' && $('printView').classList.contains('open')) $('printView').classList.remove('open');
+        else if (this.is3d) return;
+        else if (this.tableEdit) {
+          // Table view keys.
+          const sel = this.selParts, k = e.key, step = this.tableSnap() * (e.shiftKey ? 6 : 1);
+          const nudge = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[k];
+          if (k === 'Delete' || k === 'Backspace') this.removeParts(sel);
+          else if (nudge && sel.length) this.nudgeParts(sel, ...nudge);
+          else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'd') this.duplicateParts(sel);
+          else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'a') this.setPartSelection(this.state.table.parts.map((_, i) => i));
+          else if (k === 'Escape') { if (sel.length) this.setPartSelection([]); else this.setView('2d'); }
+          else return;
           e.preventDefault();
         }
+        else if (e.key === 'Delete' || e.key === 'Backspace') { this.removeSelected(); e.preventDefault(); }
         else if (e.key === 'f' || e.key === 'F') this.flipSelected();
-        else if (e.key === 'Escape') {
-          if ($('printView').classList.contains('open')) $('printView').classList.remove('open');
-          else if (this.tableEdit) this.setTableEdit(false);
-          else this.select(-1);
-        }
-        else if (this.tableEdit) return; // track editing keys are off while editing the table
+        else if (e.key === 'Escape') this.select(-1);
         else if (e.key === 'ArrowLeft' && n) { this.select(sel <= 0 ? n - 1 : sel - 1); e.preventDefault(); }
         else if (e.key === 'ArrowRight' && n) { this.select(sel < 0 || sel >= n - 1 ? 0 : sel + 1); e.preventDefault(); }
         else if ((e.key === 'PageUp' || e.key === 'PageDown') && sel >= 0) {

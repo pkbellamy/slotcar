@@ -152,8 +152,9 @@ Each step below was a user request; the commit is in brackets.
 - Settings fields for support span, slide and angle, ramp easing and crossing angle.
 - **Drag-and-drop table builder** with cut-outs, angled sections and curved edges in a
   separate Table view: design agreed in [TABLE-BUILDER-DESIGN.md](TABLE-BUILDER-DESIGN.md).
-  Phase 1 (geometry core: any-shape outlines via polygon-clipping) is done; phases 2–4
-  (the Table view UI, more shapes, integration) are next. (Negative table coordinates were fixed on 7 Dec 2026, `1ab9f4a`.)
+  Phase 1 (geometry core: any-shape outlines via polygon-clipping) and phase 2 (the
+  Table view: palette, select, move, resize, snapping, properties) are done; phases 3
+  (rotation, rounded corners, polygons, circles) and 4 (integration) are next. (Negative table coordinates were fixed on 7 Dec 2026, `1ab9f4a`.)
 - Editing in 3D, or a split 2D and 3D view.
 - Move the test scripts into the repo as an automated suite.
 - **More track pieces** (lane changer, banked curves, lap counter): research started,

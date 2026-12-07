@@ -161,6 +161,22 @@
       window.addEventListener('mouseup', e => this.onUp(e));
       canvas.addEventListener('wheel', e => this.onWheel(e), { passive: false });
       canvas.addEventListener('contextmenu', e => e.preventDefault());
+      // Table view: its tool handles part editing, and shapes dragged in from the palette.
+      this.tool = new root.SlotTableView.TableTool(this, app);
+      const dragKey = e => this.app.tableEdit && e.dataTransfer && [...e.dataTransfer.types].includes('application/x-slot-part') ? this.paletteKey : null;
+      canvas.addEventListener('dragover', e => {
+        const key = dragKey(e);
+        if (!key) return;
+        e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+        this.tool.dragOver(key, this.toWorld(e), e.altKey);
+      });
+      canvas.addEventListener('dragleave', () => this.tool.dragEnd());
+      canvas.addEventListener('drop', e => {
+        const key = dragKey(e);
+        if (!key) return;
+        e.preventDefault();
+        this.tool.drop(key, this.toWorld(e), e.altKey);
+      });
       this.resize(false);
       this.fit();
     }
@@ -177,9 +193,11 @@
     }
 
     fit() {
-      const b = T.bounds(this.app.state.table), m = 50;
-      const s = Math.max(0.5, Math.min((this.w - 2 * m) / b.w, (this.h - 2 * m) / b.h));
-      this.view = { s, ox: (this.w - b.w * s) / 2 - b.minX * s, oy: (this.h + b.h * s) / 2 + b.minY * s };
+      // In the Table view, leave room for the palette (top) and properties (right).
+      const b = T.bounds(this.app.state.table), m = 50, te = this.app.tableEdit;
+      const mr = te ? 270 : m, mt = te ? 70 : m;
+      const s = Math.max(0.5, Math.min((this.w - m - mr) / b.w, (this.h - m - mt) / b.h));
+      this.view = { s, ox: m + (this.w - m - mr - b.w * s) / 2 - b.minX * s, oy: mt + (this.h - m - mt + b.h * s) / 2 + b.minY * s };
       this.draw();
     }
 
@@ -213,12 +231,9 @@
         return;
       }
       if (this.app.tableEdit) {
-        const parts = this.app.state.table.parts;
-        let hit = -1;
-        if (e.button === 0) for (let i = parts.length - 1; i >= 0; i--) if (T.PART_TYPES[parts[i].type].contains(parts[i], pt.x, pt.y)) { hit = i; break; }
-        this.drag = { mode: hit >= 0 ? 'part' : 'pan', x: e.clientX, y: e.clientY, moved: false, hit,
-          view: { ...this.view }, part: hit >= 0 ? { ...parts[hit] } : null };
-        this.canvas.style.cursor = 'grabbing';
+        this.drag = { ...this.tool.onDown(e, pt), table: true, x: e.clientX, y: e.clientY, moved: false, view: { ...this.view } };
+        this.canvas.style.cursor = this.drag.mode === 'pan' ? 'grabbing' : this.canvas.style.cursor;
+        this.draw();
         e.preventDefault();
         return;
       }
@@ -231,28 +246,17 @@
 
     onMove(e) {
       const d = this.drag;
-      if (!d) return;
+      if (!d) {
+        // Table view: show what a press would do.
+        if (this.app.tableEdit && e.target === this.canvas) this.canvas.style.cursor = this.tool.cursorAt(this.toWorld(e));
+        return;
+      }
       const dx = e.clientX - d.x, dy = e.clientY - d.y;
       if (!d.moved && Math.hypot(dx, dy) < 4) return;
-      if (!d.moved && (d.mode === 'move' || d.mode === 'part')) this.app.pushHistory();
+      if (!d.moved && (d.mode === 'move' || d.mode === 'part' || d.mode === 'resize')) this.app.pushHistory();
       d.moved = true;
-      if (d.mode === 'part') {
-        const p = d.part, s = this.view.s;
-        let nx = p.x + dx / s, ny = p.y - dy / s;
-        // Snap the section's edges to other sections' edges, else to whole inches.
-        const others = this.app.state.table.parts.filter((_, i) => i !== d.hit);
-        const snap = (v, size, edges) => {
-          let best = null, bd = 10 / s;
-          for (const t of edges) for (const cand of [t, t - size]) {
-            const dd = Math.abs(v - cand);
-            if (dd < bd) { bd = dd; best = cand; }
-          }
-          return best !== null ? best : Math.round(v);
-        };
-        nx = snap(nx, p.w, others.flatMap(o => [o.x, o.x + o.w]));
-        ny = snap(ny, p.h, others.flatMap(o => [o.y, o.y + o.h]));
-        this.app.movePart(d.hit, nx, ny);
-      } else if (d.mode === 'pan') {
+      if (d.table && d.mode !== 'pan') this.tool.onMove(e, d, dx, dy);
+      else if (d.mode === 'pan') {
         this.view.ox = d.view.ox + dx; this.view.oy = d.view.oy + dy;
         this.draw();
       } else {
@@ -267,11 +271,7 @@
       if (!d) return;
       this.drag = null;
       this.canvas.style.cursor = '';
-      if (d.mode === 'part' || (this.app.tableEdit && !d.moved)) {
-        if (!d.moved) this.app.selectPart(d.hit);
-        else this.app.commitTable(false);
-        return;
-      }
+      if (d.table) { this.tool.onUp(d); return; }
       if (!d.moved) this.app.select(d.hit, d.track);
       else if (d.mode === 'move') this.app.commit();
     }
@@ -327,14 +327,7 @@
       drawTrack(ctx, res.placed, { analysis: comp.analysis });
 
       ctx.globalAlpha = 1;
-      if (app.tableEdit) {
-        const sp = t.parts[app.selPart];
-        if (sp) {
-          ctx.beginPath(); T.PART_TYPES[sp.type].trace(ctx, sp);
-          ctx.fillStyle = 'rgba(255,210,63,.18)'; ctx.fill();
-          ctx.lineWidth = 2 / view.s; ctx.strokeStyle = '#ffd23f'; ctx.stroke();
-        }
-      }
+      if (app.tableEdit) this.tool.drawWorld(ctx);
 
       // Selection highlight.
       const sels = app.tableEdit ? [] : res.placed.filter(p => p.index === app.state.selected);
@@ -369,26 +362,7 @@
       ctx.translate(sx(tb.minX) - 10, sy((tb.minY + tb.maxY) / 2)); ctx.rotate(-Math.PI / 2);
       ctx.fillText(`${r1(tb.h)}" (${fmtFt(tb.h)})`, 0, 0);
       ctx.restore();
-      if (app.tableEdit) {
-        // Origin axes, so positions (including negative ones) can be read off.
-        const o = { x: sx(0), y: sy(0) };
-        ctx.save();
-        ctx.strokeStyle = 'rgba(255,210,63,.55)'; ctx.lineWidth = 1; ctx.setLineDash([5, 4]);
-        ctx.beginPath(); ctx.moveTo(0, o.y); ctx.lineTo(this.w, o.y); ctx.moveTo(o.x, 0); ctx.lineTo(o.x, this.h); ctx.stroke();
-        ctx.setLineDash([]); ctx.fillStyle = '#ffd23f'; ctx.font = '11px system-ui, sans-serif';
-        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-        ctx.fillText('0, 0', o.x + 4, o.y + 3); ctx.fillText('x →', this.w - 28, o.y + 3); ctx.fillText('↑ y', o.x + 4, 4);
-        ctx.restore();
-        // Size of each section, at its center.
-        ctx.font = '600 12px system-ui, sans-serif'; ctx.textBaseline = 'middle';
-        t.parts.forEach((p, i) => {
-          const b = T.PART_TYPES[p.type].bounds(p);
-          const txt = `#${i + 1}  ${T.PART_TYPES[p.type].describe(p)}`;
-          const cx = sx((b.minX + b.maxX) / 2), cy = sy((b.minY + b.maxY) / 2), w = ctx.measureText(txt).width + 10;
-          ctx.fillStyle = 'rgba(20,22,26,.85)'; ctx.fillRect(cx - w / 2, cy - 10, w, 20);
-          ctx.fillStyle = i === app.selPart ? '#ffd23f' : '#e6e6e6'; ctx.fillText(txt, cx, cy);
-        });
-      }
+      if (app.tableEdit) this.tool.drawScreen(ctx);
     }
   }
 

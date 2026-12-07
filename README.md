@@ -14,10 +14,16 @@ the folder with any static server, e.g. `python3 -m http.server`.
 
 ## Features
 
-- **Table shape**: one or more rectangular sections (presets for rectangle,
-  door, 4×8 sheet, L, U and T). Edit sizes and positions as numbers, or click
-  "Edit on canvas" and drag sections; their edges snap together. Pieces hanging
-  off the table (including across an inside corner) turn red.
+- **Table shape**: sections that add area and cut-outs that remove it (presets for
+  rectangle, door, 4×8 sheet, L, U and T). Edit sizes and positions as numbers, or
+  open the **Table view** (Table | 2D | 3D): drag sections, cut-outs or L/U/T
+  shapes from the palette onto the table, select (Shift for several), move, resize
+  by the handles, nudge with the arrow keys, duplicate (Ctrl+D) and delete. Moves
+  snap to a 1" or ½" grid, to other parts' edges (with guide lines) and to the
+  origin; hold Alt to place freely. A properties panel gives exact numbers,
+  section or cut-out, and the table's size and area, and flags parts that don't
+  touch the rest, parts too thin for track, and track left off the table. Your
+  track shows faintly while you edit. Pieces hanging off the table turn red.
 - **Inventory**: quantity owned for each piece, live "used / owned" counts, and
   custom straights or curves (any length, radius, angle).
 - **Crossovers**: 90° and 45° crossover pieces. Pass through a crossover twice
@@ -104,6 +110,7 @@ straights cannot make, so figure-8s are rarer with the default parts.
 - `js/geometry.js`: piece placement, sampling, closure/fit/overlap analysis
 - `js/catalog.js`: default Tyco inventory
 - `js/generator.js`: randomized DFS layout search (loops, figure-8s and bridged loops) with a closing-tail lookup table
+- `js/tableview.js`: the Table view's canvas tool (palette drops, selection, move, resize, snapping)
 - `js/editor.js`: canvas rendering and mouse interaction
 - `js/view3d.js`: 3D view (orbit camera and ride-along) built with Three.js
 - `js/vendor/three.min.js`: Three.js r159 (MIT licence, see `js/vendor/three.LICENSE.txt`), bundled so the app works offline and from a file

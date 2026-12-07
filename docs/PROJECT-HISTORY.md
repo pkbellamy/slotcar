@@ -150,7 +150,9 @@ Each step below was a user request; the commit is in brackets.
   how to record them (JSON download, saved layouts, or both), an optional random
   seed for repeatable runs, and an exhaustive mode for small inventories.
 - Settings fields for support span, slide and angle, ramp easing and crossing angle.
-- Table cut-outs, angled edges and curves in the UI.
+- **Drag-and-drop table builder** with cut-outs, angled sections and curved edges in a
+  separate Table view: design proposed in [TABLE-BUILDER-DESIGN.md](TABLE-BUILDER-DESIGN.md),
+  awaiting review. (Negative table coordinates were fixed on 7 Dec 2026, `1ab9f4a`.)
 - Editing in 3D, or a split 2D and 3D view.
 - Move the test scripts into the repo as an automated suite.
 - **More track pieces** (lane changer, banked curves, lap counter): research started,

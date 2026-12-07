@@ -227,7 +227,11 @@
       if (e.button !== 0 && e.button !== 1) return;
       const pt = this.toWorld(e);
       if (this.app.pickingTerm && e.button === 0) {
-        if (T.contains(this.app.state.table, pt.x, pt.y)) this.app.setTermPoint(pt);
+        if (this.app.pickingTerm === 'edge') {
+          const ed = this.app.edgeNear(pt, 12 / this.view.s);
+          if (ed) this.app.setTermEdge(ed);
+          else this.app.notify('Click on an edge of the table.', 'bad');
+        } else if (T.contains(this.app.state.table, pt.x, pt.y)) this.app.setTermPoint(pt);
         else this.app.notify && this.app.notify('Pick a point on the table.', 'bad');
         e.preventDefault();
         return;
@@ -251,6 +255,11 @@
       if (!d) {
         // Table view: show what a press would do.
         if (this.app.tableEdit && e.target === this.canvas) this.canvas.style.cursor = this.tool.onHover(this.toWorld(e), e);
+        else if (this.app.pickingTerm === 'edge') {
+          // Highlight the edge a click would pick.
+          const ed = e.target === this.canvas ? this.app.edgeNear(this.toWorld(e), 12 / this.view.s) : null;
+          if (JSON.stringify(ed) !== JSON.stringify(this.app.hoverEdge)) { this.app.hoverEdge = ed; this.draw(); }
+        }
         return;
       }
       const dx = e.clientX - d.x, dy = e.clientY - d.y;
@@ -317,13 +326,26 @@
           ctx.setLineDash([]);
           ctx.beginPath(); ctx.arc(tov.point.x, tov.point.y, 0.7, 0, Math.PI * 2); ctx.fillStyle = '#ffd23f'; ctx.fill();
         } else {
+          // A band inside each chosen edge, as deep as the track plus the allowed distance.
           ctx.fillStyle = 'rgba(255,210,63,.16)';
+          ctx.beginPath();
           for (const ed of tov.edges) {
-            const xs = [ed.x0, ed.x1, ed.x1 - ed.nx * band, ed.x0 - ed.nx * band], ys = [ed.y0, ed.y1, ed.y1 - ed.ny * band, ed.y0 - ed.ny * band];
-            ctx.fillRect(Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+            ctx.moveTo(ed.x0, ed.y0); ctx.lineTo(ed.x1, ed.y1);
+            ctx.lineTo(ed.x1 - ed.nx * band, ed.y1 - ed.ny * band); ctx.lineTo(ed.x0 - ed.nx * band, ed.y0 - ed.ny * band); ctx.closePath();
+          }
+          ctx.fill();
+          if (tov.edge) {
+            ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 0.6; ctx.lineCap = 'round';
+            ctx.beginPath(); ctx.moveTo(tov.edge.x0, tov.edge.y0); ctx.lineTo(tov.edge.x1, tov.edge.y1); ctx.stroke();
           }
         }
         ctx.restore();
+      }
+
+      const hov = app.pickingTerm === 'edge' && app.hoverEdge;
+      if (hov) {
+        ctx.save(); ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 6 / view.s; ctx.lineCap = 'round'; ctx.globalAlpha = 0.9;
+        ctx.beginPath(); ctx.moveTo(hov.x0, hov.y0); ctx.lineTo(hov.x1, hov.y1); ctx.stroke(); ctx.restore();
       }
 
       const res = comp.result;

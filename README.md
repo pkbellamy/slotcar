@@ -68,13 +68,20 @@ the folder with any static server, e.g. `python3 -m http.server`.
   level at the clearance height over the lower one, which stays on the table.
   Ramps use the max grade, may curve, and climb at half the grade over their
   first and last 9". Support piers are not limited.
+  Layouts start at right angles and, on rotated or angled tables, also along the
+  directions of the table's straight edges, so track can run parallel to them.
   **Terminal near** puts the terminal track (where the power pack and controllers
-  plug in) along a chosen table edge, or centered near a point you click on the
-  table, within the distance you give; the target is shaded on the table. The
+  plug in) along a side of the table (bottom, top, left, right), along any one
+  straight edge you click (angled edges included; it highlights as you hover),
+  or centered near a point you click on the table, within the distance you give;
+  the target is shaded on the table. If the table changes so a picked edge is no
+  longer on it, the finder asks you to pick again. The
   finder uses one terminal per pair of lanes and never uses spares as straights;
   the editor warns if a layout has more terminals than lane pairs.
 - **Save / load**: named saves in the browser (layout, table, settings), and
-  JSON export/import of the whole project including inventory.
+  JSON export/import of the whole project including inventory. Files carry a
+  version (2 since the table builder; version 1 files load unchanged); importing
+  a newer file, or one with table parts this version doesn't know, says so.
 - **Print**: a page with the numbered layout diagram, parts list (needed, owned,
   to buy, support piers), lane lengths and design checks.
 - The working state is autosaved in the browser's local storage.

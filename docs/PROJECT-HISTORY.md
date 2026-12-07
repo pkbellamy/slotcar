@@ -22,19 +22,19 @@ randomized layout search.
 
 ## 2. Where we are now
 
-A single-page app of about 3,750 lines, with no build step and one bundled
-library (Three.js, for the 3D view).
+A single-page app of about 5,000 lines, with no build step and two bundled
+libraries (Three.js for the 3D view, polygon-clipping for table outlines).
 
 | Area | What it does today |
 |---|---|
-| **Table** | Built from right-angled rectangular sections (presets for rectangle, door, sheet, L, U and T; add, resize and move sections on the canvas). Cut-outs are supported by the data model but not yet in the UI. |
+| **Table** | Built in a Table view (Table \| 2D \| 3D) from sections and cut-outs: rectangles (rotated, rounded corners), polygons, circles and arcs, plus L, U and T presets. Drag from a palette, move, resize, rotate, edit points, snap to a grid and other parts, exact numbers in a properties panel; problems (loose or too-thin parts, track left off the table) are flagged. |
 | **Inventory** | Tyco HO set by default (straights, a terminal, 6", 9", 12" and 15" curves, 90° and 45° 9" crossovers). Counts and custom pieces are editable. No upper limit on counts or layout size. |
 | **Editor** | Add pieces at the open end or after the selection, flip curves, drag to move, undo and redo, rotate, centre on the table. |
 | **Lanes** | 2, 4, 6 or 8 lanes. Each pair is a parallel track 3" apart outside the one you design. Outer tracks are strict copies of the inner one with curve radii shifted. Selecting a piece shows each track's copy (read-only). |
 | **Checks** | Loop closure, table fit (including inside corners), overlaps, grades, crossover pairing and levelness, inventory shortfalls, missing or too-tight outer-track curves, terminal count. |
 | **Elevation** | Per-joint heights, "Make bridge here" with ramps at the max grade, flatten, clearance checks. |
 | **Supports** | Piers at raised joints, turned diagonally or slid along the track to keep clear of lower track; skipped when neighbours are close; straddling supports when needed; 12" maximum unsupported span. Unsupportable spots are marked and flagged. |
-| **Layout finder** | Randomized depth-first search with restarts, a closing-tail lookup table, figure-8s through crossovers, bridged loops (up to one bridge per table section), goals (Variety, Most pieces, Longest track) with an adaptive near-best filter and a "grow" phase, min and max pieces, a terminal-placement option (edge or picked point), one terminal per lane pair. |
+| **Layout finder** | Randomized depth-first search with restarts, a closing-tail lookup table, figure-8s through crossovers, bridged loops (up to one bridge per table section), goals (Variety, Most pieces, Longest track) with an adaptive near-best filter and a "grow" phase, min and max pieces, a terminal-placement option (a side, a picked edge or a picked point), one terminal per lane pair, start headings along rotated table edges. |
 | **3D view** | Orbit, pan and zoom, plus a ride-along camera on any lane. Bridges, piers and straddling supports at true height with shadows. |
 | **Output** | Lane lengths, printable diagram with a numbered build order and parts list (including piers and straddling supports to build), save and load in the browser, export and import as JSON. |
 
@@ -42,7 +42,8 @@ library (Three.js, for the 3D view).
 
 | File | Role |
 |---|---|
-| `js/table.js` | Table geometry as a list of parts. The rest of the app asks only `contains`, `fitsTrack`, `bounds`, `corners`, `edges`, which keeps new part types (cut-outs, angles, curves) easy to add. |
+| `js/table.js` | Table geometry as a list of parts (`rect`, `poly`, `circle`; `add` or `cut`), compiled into one outline with polygon-clipping. The rest of the app asks only `contains`, `fitsTrack`, `distanceToEdge`, `bounds`, `edges`, `outline`. |
+| `js/tableview.js` | The Table view's canvas tool: palette drops, polygon drawing, selection, handles, snapping. |
 | `js/geometry.js` | Piece geometry, layout computation (`computeLayout`, `computeAll` for lanes), crossover pairing, analysis, support planning. |
 | `js/catalog.js` | Default Tyco inventory. |
 | `js/generator.js` | The layout search. |
@@ -50,6 +51,7 @@ library (Three.js, for the 3D view).
 | `js/view3d.js` | The Three.js scene and cameras. |
 | `js/app.js` | State, UI wiring, status panel, parts list, print, generator UI. |
 | `js/vendor/three.min.js` | Three.js r159 (MIT). |
+| `js/vendor/polygon-clipping.min.js` | polygon-clipping 0.15.7 (MIT). |
 
 **Conventions that matter when changing code:** world units are inches with y up;
 headings are degrees; `dir = +1` is a left turn; a crossover is drawn and counted
@@ -117,6 +119,20 @@ Each step below was a user request; the commit is in brackets.
     they are turned diagonally, slid, skipped or replaced by straddling supports,
     and the finder rejects layouts it can't support.
 
+### 7 Dec 2026
+
+14. **Project history and track-piece research documented** [`b41218a`, `0debbaf`].
+    The research is incomplete (the sources' hosts are blocked from this
+    environment); see [TRACK-PIECE-RESEARCH.md](TRACK-PIECE-RESEARCH.md).
+15. **Negative table coordinates** [`1ab9f4a`]. Sections may sit left of or below
+    the origin; origin axes show in table editing.
+16. **Table builder design** [`9caac45`], then built in four phases:
+    geometry core with polygon-clipping [`509fe53`]; the Table view [`f7641cf`];
+    rotation, corners, polygons, circles and arcs [`6e5c9b3`]; integration:
+    terminal edge picking, start headings along rotated edges and file version 2
+    (this commit). Details and measurements in
+    [TABLE-BUILDER-DESIGN.md](TABLE-BUILDER-DESIGN.md).
+
 ### Questions answered along the way (no code change)
 
 - **Why runs differ:** the set of designs is finite but far too large to
@@ -138,7 +154,8 @@ Each step below was a user request; the commit is in brackets.
   crossing, 9" ramp easing, 12" maximum unsupported span, 6" support slide, 45°
   maximum support angle.
 - The 3D view is view-only; ride mode on an open track restarts at the end.
-- Tables are rectangles only; cut-outs exist in the data model but not the UI.
+- Rotated parts snap their sizes to the grid but not their edges to other parts.
+- 3D shows the merged table without the faint seams between sections.
 - Straddling supports are not stock Tyco parts, so they appear as items to build.
 - No automated test suite: checks so far have been Node scripts and browser runs
   kept outside the repo.
@@ -150,12 +167,7 @@ Each step below was a user request; the commit is in brackets.
   how to record them (JSON download, saved layouts, or both), an optional random
   seed for repeatable runs, and an exhaustive mode for small inventories.
 - Settings fields for support span, slide and angle, ramp easing and crossing angle.
-- **Drag-and-drop table builder** with cut-outs, angled sections and curved edges in a
-  separate Table view: design agreed in [TABLE-BUILDER-DESIGN.md](TABLE-BUILDER-DESIGN.md).
-  Phases 1 (geometry core: any-shape outlines via polygon-clipping), 2 (the Table
-  view: palette, select, move, resize, snapping, properties) and 3 (rotation, rounded
-  corners, polygons, circles and arcs) are done; phase 4 (integration: terminal edge
-  picking, finder start headings on rotated tables, file versioning) is next. (Negative table coordinates were fixed on 7 Dec 2026, `1ab9f4a`.)
+- Table builder follow-ups: seams in 3D, edge snapping for rotated parts.
 - Editing in 3D, or a split 2D and 3D view.
 - Move the test scripts into the repo as an automated suite.
 - **More track pieces** (lane changer, banked curves, lap counter): research started,

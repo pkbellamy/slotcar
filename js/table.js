@@ -121,9 +121,18 @@
   }
 
   // Accept the old { w, h } form as well as { parts }.
+  // A part with the fields its type needs (files from elsewhere may be damaged).
+  const fin = v => typeof v === 'number' && isFinite(v);
+  function validPart(p) {
+    if (!p || !PART_TYPES[p.type]) return false;
+    if (p.type === 'rect') return fin(p.x) && fin(p.y) && p.w > 0 && p.h > 0;
+    if (p.type === 'circle') return fin(p.x) && fin(p.y) && p.r > 0 && (p.start === undefined || (fin(p.start) && fin(p.end)));
+    return Array.isArray(p.points) && p.points.length >= 3 && p.points.every(q => Array.isArray(q) && fin(q[0]) && fin(q[1]));
+  }
   function normalize(t) {
-    if (t && Array.isArray(t.parts) && t.parts.length) {
-      return { parts: t.parts.filter(p => PART_TYPES[p.type]).map(p => ({ op: 'add', ...p, id: p.id || newId() })) };
+    const parts = t && Array.isArray(t.parts) ? t.parts.filter(validPart) : [];
+    if (parts.some(p => p.op !== 'cut')) {
+      return { parts: parts.map(p => ({ op: 'add', ...p, id: p.id || newId() })) };
     }
     const w = t && +t.w > 0 ? +t.w : 72, h = t && +t.h > 0 ? +t.h : 36;
     return { parts: [rect(0, 0, w, h)] };

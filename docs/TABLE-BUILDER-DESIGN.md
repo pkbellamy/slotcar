@@ -199,3 +199,20 @@ rectangle tables; that's the regression check before any UI work.
     corners), a "+" on each side that adds a point when dragged, double-click a
     point to remove it (or a side to add one), a rotate handle, and a numeric
     point list with remove buttons.
+- **Phase 4 (integration): done.** The builder is complete.
+  - Terminal placement: "An edge I pick" in the finder's Terminal near list. Click
+    any straight table edge (highlighted on hover); the band inside it is shaded.
+    A picked edge that no longer lies on the table (after a table change) is
+    flagged, and the finder won't run until it is picked again. Edges shorter
+    than the terminal track (e.g. bits of a curve) get a warning.
+  - Finder start headings: besides right angles, the directions of the table's
+    straight edges (6" or longer), weighted by their total length, with right
+    angles kept at 25% or more. This also fixed a bug: a terminal along an angled
+    edge used a heading rounded to the nearest right angle. Measured on a 96" × 40"
+    table rotated 30° and 45°: about the same number and length of layouts as
+    before (within run-to-run noise), but now aligned with the table.
+  - File versioning: exports and saves are version 2. Version 1 files load
+    unchanged; a newer version or unknown or damaged table parts give a notice,
+    and those parts are left out (`SlotTable.normalize` checks each part's fields).
+  - Already covered earlier: 3D extrusion with holes and print (phase 1), docs.
+    Not done: faint seams between sections in 3D (the 2D view has them).

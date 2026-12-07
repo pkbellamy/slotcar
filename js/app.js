@@ -4,6 +4,10 @@
   const G = window.SlotGeom, C = window.SlotCatalog, E = window.SlotEditor, T = window.SlotTable;
   const STORE = 'slotcar-designer-v1';
   const SAVES = 'slotcar-designer-saves';
+  // Saved files and saves: version 1 had rectangle tables only; version 2 adds cut-outs,
+  // rotation, rounded corners, polygons and circles (see SlotTable). Version 1 files
+  // load unchanged.
+  const FILE_VERSION = 2;
   const $ = id => document.getElementById(id);
   const clone = o => JSON.parse(JSON.stringify(o));
   const r2 = v => Math.round(v * 100) / 100;
@@ -573,7 +577,7 @@
 
     snapshot() {
       const { table, settings, inventory, layout, name } = this.state;
-      return clone({ app: 'slotcar-track-designer', version: 1, name, table, settings, inventory, layout });
+      return clone({ app: 'slotcar-track-designer', version: FILE_VERSION, name, table, settings, inventory, layout });
     },
     readSaves() {
       try { return JSON.parse(localStorage.getItem(SAVES)) || []; } catch (e) { return []; }
@@ -595,6 +599,10 @@
       if (!p || !p.table || !p.layout || !Array.isArray(p.layout.pieces)) throw new Error('Not a slot car layout file.');
       this.pushHistory();
       this.state.table = T.normalize(p.table);
+      const dropped = Array.isArray(p.table.parts) ? p.table.parts.length - this.state.table.parts.length : 0;
+      const notes = [];
+      if (+p.version > FILE_VERSION) notes.push(`This file was made by a newer version of the designer (file version ${p.version}); some things may not load.`);
+      if (dropped > 0) notes.push(`${dropped} table part(s) of a kind this version doesn't know were left out.`);
       this.state.settings = { ...G.DEFAULT_SETTINGS, ...(p.settings || {}) };
       if (full && Array.isArray(p.inventory) && p.inventory.length) {
         this.state.inventory = clone(p.inventory);
@@ -613,7 +621,8 @@
       this.renderInventory();
       this.commit();
       this.editor.fit();
-      if (missing) this.notify(`${missing} piece(s) refer to track types not in the inventory and were skipped.`, 'bad');
+      if (missing) notes.push(`${missing} piece(s) refer to track types not in the inventory and were skipped.`);
+      if (notes.length) this.notify(notes.join(' '), 'bad');
     },
     loadNamed(name) {
       const s = this.readSaves().find(x => x.name === name);
@@ -734,7 +743,38 @@
         const m = /^(-?[\d.]+),(-?[\d.]+)$/.exec($('gTermPoint').value);
         return m ? { mode: 'point', point: { x: +m[1], y: +m[2] }, within } : null;
       }
+      if (at === 'edge') {
+        let e = null;
+        try { e = JSON.parse($('gTermEdge').value || 'null'); } catch (err) { /* none */ }
+        if (!e) return null;
+        // Still an edge of the table? (It may have moved since it was picked.)
+        const stale = T.distanceToEdge(this.state.table, (e.x0 + e.x1) / 2, (e.y0 + e.y1) / 2) > 0.05;
+        return { mode: 'edge', edge: e, within, stale };
+      }
       return at === 'any' ? null : { mode: 'edge', side: at, within };
+    },
+    // The straight table edge nearest a point, if within `tol` inches.
+    edgeNear(pt, tol) {
+      let best = null;
+      for (const e of T.edges(this.state.table)) {
+        const dx = e.x1 - e.x0, dy = e.y1 - e.y0, L2 = dx * dx + dy * dy || 1;
+        const t = Math.max(0, Math.min(1, ((pt.x - e.x0) * dx + (pt.y - e.y0) * dy) / L2));
+        const d = Math.hypot(pt.x - (e.x0 + t * dx), pt.y - (e.y0 + t * dy));
+        if (d <= tol && (!best || d < best.d)) best = { ...e, d };
+      }
+      if (!best) return null;
+      // Full precision: the terminal's heading follows this edge exactly.
+      return { x0: best.x0, y0: best.y0, x1: best.x1, y1: best.y1, nx: best.nx, ny: best.ny };
+    },
+    setTermEdge(e) {
+      $('gTermEdge').value = JSON.stringify(e);
+      this.pickingTerm = false;
+      this.hoverEdge = null;
+      this.syncTermUI();
+      this.saveGen && this.saveGen();
+      const len = Math.hypot(e.x1 - e.x0, e.y1 - e.y0);
+      const term = this.state.inventory.find(d => d.terminal);
+      if (term && len < term.length) this.notify(`That edge is only ${r1(len)}" long, shorter than the ${term.length}" terminal track (curved edges are made of short straight pieces).`, 'bad');
     },
     setTermPoint(pt) {
       const q = v => Math.round(v * 2) / 2;
@@ -747,12 +787,20 @@
       const on = $('gTerm').checked, at = $('gTermAt').value;
       $('gTermAtRow').style.display = on ? '' : 'none';
       $('gTermWithinLabel').style.display = at === 'any' ? 'none' : '';
-      $('gTermPickRow').style.display = on && at === 'point' ? '' : 'none';
-      if (at !== 'point') this.pickingTerm = false;
-      const t = this.terminalTarget();
-      $('gTermPick').textContent = this.pickingTerm ? 'Click the table… (cancel)' : t && t.mode === 'point' ? 'Pick again' : 'Pick point on table';
+      const picks = at === 'point' || at === 'edge';
+      $('gTermPickRow').style.display = on && picks ? '' : 'none';
+      if (!picks) this.pickingTerm = false;
+      if (this.pickingTerm) this.pickingTerm = at;   // 'point' or 'edge'
+      const t = this.terminalTarget(), what = at === 'edge' ? 'edge' : 'point';
+      const have = t && (at === 'edge' ? !!t.edge : t.mode === 'point');
+      $('gTermPick').textContent = this.pickingTerm ? (at === 'edge' ? 'Click a table edge… (cancel)' : 'Click the table… (cancel)') : have ? 'Pick again' : `Pick ${what} on table`;
       $('gTermPick').classList.toggle('primary', !!this.pickingTerm);
-      $('gTermPointTxt').textContent = t && t.mode === 'point' ? `at ${t.point.x}", ${t.point.y}"` : 'no point picked yet';
+      const fmtE = e => `${r1(Math.hypot(e.x1 - e.x0, e.y1 - e.y0))}" edge from ${r1(e.x0)}, ${r1(e.y0)} to ${r1(e.x1)}, ${r1(e.y1)}`;
+      const ptxt = $('gTermPointTxt');
+      ptxt.textContent = at === 'edge'
+        ? (t && t.edge ? (t.stale ? 'That edge is no longer on the table: pick it again.' : fmtE(t.edge)) : 'no edge picked yet')
+        : (t && t.mode === 'point' ? `at ${t.point.x}", ${t.point.y}"` : 'no point picked yet');
+      ptxt.classList.toggle('bad', !!(t && t.stale));
       if (this.editor) { this.editor.canvas.style.cursor = this.pickingTerm ? 'crosshair' : ''; this.editor.draw(); }
     },
     // What to show on the table: the chosen edge band or point circle (finder option).
@@ -760,12 +808,14 @@
       if (!$('gTerm') || !$('gTerm').checked) return null;
       const t = this.terminalTarget();
       if (!t) return null;
-      return t.mode === 'point' ? t : { ...t, edges: T.edges(T.normalize(this.state.table), t.side) };
+      if (t.mode === 'point') return t;
+      if (t.edge) return t.stale ? null : { ...t, edges: [t.edge] };
+      return { ...t, edges: T.edges(this.state.table, t.side) };
     },
 
     // Bridges allowed in the layout finder: at most one per table section.
     clampBridges() {
-      const n = Math.max(1, T.normalize(this.state.table).parts.filter(p => p.op !== 'cut').length);
+      const n = Math.max(1, this.state.table.parts.filter(p => p.op !== 'cut').length);
       const el = $('gBridges');
       if (!el) return 0;
       el.max = n;
@@ -1043,6 +1093,9 @@
 
     runGenerator() {
       if (this.gen) { this.gen.cancel(); return; }
+      const tt = $('gTerm').checked && this.terminalTarget();
+      if (tt && tt.stale) { this.notify('The terminal edge you picked is no longer an edge of the table: pick it again.', 'bad'); return; }
+      if ($('gTerm').checked && ['point', 'edge'].includes($('gTermAt').value) && !tt) { this.notify(`Pick the terminal ${$('gTermAt').value} on the table first.`, 'bad'); return; }
       const btn = $('gRun'), prog = $('gProgress'), out = $('gResults');
       out.innerHTML = '';
       btn.textContent = 'Stop';
@@ -1227,7 +1280,7 @@
         length: 'Uses as much track length as it can; shorter layouts are skipped as longer ones turn up.',
       };
       // Remember the generator options between visits.
-      const gIds = ['gGoal', 'gTime', 'gMin', 'gMax', 'gTerm', 'gCross', 'gBridges', 'gTermAt', 'gTermWithin', 'gTermPoint'];
+      const gIds = ['gGoal', 'gTime', 'gMin', 'gMax', 'gTerm', 'gCross', 'gBridges', 'gTermAt', 'gTermWithin', 'gTermPoint', 'gTermEdge'];
       try {
         const g = JSON.parse(localStorage.getItem('slotcar-designer-gen') || '{}');
         for (const id of gIds) if (id in g) { if ($(id).type === 'checkbox') $(id).checked = g[id]; else $(id).value = g[id]; }
@@ -1240,7 +1293,10 @@
       $('gBridges').addEventListener('change', () => { this.clampBridges(); saveGen(); });
       this.saveGen = saveGen;
       for (const id of ['gTerm', 'gTermAt', 'gTermWithin']) $(id).addEventListener('change', () => this.syncTermUI());
-      $('gTermPick').onclick = () => { this.pickingTerm = !this.pickingTerm; this.syncTermUI(); };
+      $('gTermPick').onclick = () => {
+        if (this.tableEdit || this.is3d) this.setView('2d');
+        this.pickingTerm = this.pickingTerm ? false : $('gTermAt').value; this.hoverEdge = null; this.syncTermUI();
+      };
       this.syncTermUI();
       this.clampBridges();
       $('gGoalHint').textContent = hints[$('gGoal').value];

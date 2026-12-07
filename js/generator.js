@@ -103,9 +103,11 @@
     const tpo = opts.terminalAt;
     // At least 1/2": the track needs a hair of room to sit fully on the table.
     const termWithin = Math.max(0.5, tpo ? +tpo.within || 0 : 0);
-    const placeTerm = !!(opts.requireTerminal && tpo && (tpo.mode === 'point' ? tpo.point : tpo.mode === 'edge' && tpo.side));
+    // An edge is one side of the table ('bottom' etc.: every edge facing that way) or
+    // one straight edge picked on the table ({ x0, y0, x1, y1, nx, ny }).
+    const placeTerm = !!(opts.requireTerminal && tpo && (tpo.mode === 'point' ? tpo.point : tpo.mode === 'edge' && (tpo.side || tpo.edge)));
     const termEdges = placeTerm && tpo.mode === 'edge'
-      ? T.edges(table, tpo.side).map(e => ({ ...e, len: Math.hypot(e.x1 - e.x0, e.y1 - e.y0) })) : [];
+      ? (tpo.edge ? [tpo.edge] : T.edges(table, tpo.side)).map(e => ({ ...e, len: Math.hypot(e.x1 - e.x0, e.y1 - e.y0) })) : [];
     // Is a terminal on some track centered near the chosen edge (running along it) or point?
     function terminalPlaced(pieces, start) {
       const N = termWithin, tol = 0.35;
@@ -131,6 +133,7 @@
     const termIdx = defs.findIndex(d => d.terminal);
     if (opts.requireTerminal && termIdx < 0) return fail('No terminal track piece in the inventory.');
     if (placeTerm && tpo.mode === 'edge' && !termEdges.length) return fail(`The table has no ${tpo.side} edge.`);
+    if (placeTerm && tpo.edge && T.distanceToEdge(table, (tpo.edge.x0 + tpo.edge.x1) / 2, (tpo.edge.y0 + tpo.edge.y1) / 2) > 0.05) return fail('The picked terminal edge is no longer an edge of the table: pick it again.');
     if (placeTerm && tpo.mode === 'point' && !T.contains(table, tpo.point.x, tpo.point.y)) return fail('The terminal point is off the table: pick it again.');
     if (tb.w <= G.TRACK.width || tb.h <= G.TRACK.width || !defs.length) return fail('Nothing to search: check table size and inventory.');
 
@@ -225,13 +228,41 @@
     // The search works relative to the start pose (origin, heading 0); each restart
     // picks a new start somewhere on the table and maps samples into table space.
     const S = { x: 0, y: 0, h: 0, c: 1, s: 0 };
+    const setHeading = h => {
+      S.h = G.normDeg(h);
+      const r9 = v => Math.round(v * 1e9) / 1e9; // exact 0 / ±1 at right angles
+      S.c = r9(Math.cos(S.h * G.DEG)); S.s = r9(Math.sin(S.h * G.DEG));
+    };
+    // Start headings: right angles, plus the directions of the table's straight edges
+    // (so track can run along a rotated or angled section), weighted by edge length.
+    const headOffsets = (() => {
+      const w = new Map();
+      let total = 0;
+      for (const e of T.edges(table)) {
+        const len = Math.hypot(e.x1 - e.x0, e.y1 - e.y0);
+        if (len < 6) continue; // short pieces of curved edges
+        let a = ((Math.atan2(e.y1 - e.y0, e.x1 - e.x0) / G.DEG) % 90 + 90) % 90;
+        a = Math.round(a * 2) / 2;
+        if (a < 0.5 || a > 89.5) a = 0;
+        w.set(a, (w.get(a) || 0) + len); total += len;
+      }
+      // Keep the right-angle grid in play even on a fully rotated table.
+      w.set(0, Math.max(w.get(0) || 0, 0.25 * total));
+      return [...w.entries()];
+    })();
+    const headWeight = headOffsets.reduce((a, [, l]) => a + l, 0);
+    function randomHeading() {
+      let u = Math.random() * headWeight, off = 0;
+      for (const [a, l] of headOffsets) { if (u <= l) { off = a; break; } u -= l; }
+      return off + 90 * ((Math.random() * 4) | 0);
+    }
     function pickStart() {
       if (placeTerm && mode !== 'x') return pickTermStart();
       for (let k = 0; k < 400; k++) {
         const x = tb.minX + Math.random() * tb.w, y = tb.minY + Math.random() * tb.h;
         if (!T.fitsTrack(table, x, y, half)) continue;
-        S.x = Math.round(x * 4) / 4; S.y = Math.round(y * 4) / 4; S.h = 90 * ((Math.random() * 4) | 0);
-        S.c = Math.round(Math.cos(S.h * G.DEG)); S.s = Math.round(Math.sin(S.h * G.DEG));
+        S.x = Math.round(x * 4) / 4; S.y = Math.round(y * 4) / 4;
+        setHeading(randomHeading());
         if (onTable(0, 0)) return true;
       }
       return false;
@@ -246,7 +277,7 @@
         if (tp.mode === 'point') {
           const a = Math.random() * 2 * Math.PI, r = N * Math.sqrt(Math.random());
           cx = tp.point.x + r * Math.cos(a); cy = tp.point.y + r * Math.sin(a);
-          h = 90 * ((Math.random() * 4) | 0);
+          h = randomHeading();
         } else {
           if (!total) return false;
           let u = Math.random() * total, e = termEdges[0];
@@ -257,13 +288,14 @@
           h = G.normDeg(Math.atan2(e.ny, e.nx) / G.DEG + 90);
           if (K === 1 && Math.random() < 0.5) h = G.normDeg(h + 180);
         }
-        const c = Math.round(Math.cos(h * G.DEG)), s = Math.round(Math.sin(h * G.DEG));
+        setHeading(h);
+        const c = S.c, s = S.s;
         // Shift from the outermost track (right of travel) to the inner one, then back
         // to the terminal's start.
         const off = G.TRACK.width * (K - 1);
         const x = cx - s * off - c * (L / 2), y = cy + c * off - s * (L / 2);
         if (!T.fitsTrack(table, x, y, half)) continue;
-        S.x = Math.round(x * 4) / 4; S.y = Math.round(y * 4) / 4; S.h = h; S.c = c; S.s = s;
+        S.x = Math.round(x * 4) / 4; S.y = Math.round(y * 4) / 4;
         if (onTable(0, 0)) return true;
       }
       return false;

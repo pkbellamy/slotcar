@@ -371,6 +371,15 @@
       ctx.fillText(`${r1(tb.h)}" (${fmtFt(tb.h)})`, 0, 0);
       ctx.restore();
       if (app.tableEdit) {
+        // Origin axes, so positions (including negative ones) can be read off.
+        const o = { x: sx(0), y: sy(0) };
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255,210,63,.55)'; ctx.lineWidth = 1; ctx.setLineDash([5, 4]);
+        ctx.beginPath(); ctx.moveTo(0, o.y); ctx.lineTo(this.w, o.y); ctx.moveTo(o.x, 0); ctx.lineTo(o.x, this.h); ctx.stroke();
+        ctx.setLineDash([]); ctx.fillStyle = '#ffd23f'; ctx.font = '11px system-ui, sans-serif';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillText('0, 0', o.x + 4, o.y + 3); ctx.fillText('x →', this.w - 28, o.y + 3); ctx.fillText('↑ y', o.x + 4, 4);
+        ctx.restore();
         // Size of each section, at its center.
         ctx.font = '600 12px system-ui, sans-serif'; ctx.textBaseline = 'middle';
         t.parts.forEach((p, i) => {

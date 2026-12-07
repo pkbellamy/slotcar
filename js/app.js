@@ -276,15 +276,9 @@
       p.x = x; p.y = y;
       this.refresh();
     },
-    // Keep the table's lower-left corner at the origin (moving the track with it),
-    // then save and redraw.
+    // Save and redraw after a table change. Sections may sit anywhere, including
+    // at negative coordinates; nothing is shifted back to the origin.
     commitTable(fit) {
-      const t = this.state.table, b = T.bounds(t);
-      if (b.minX || b.minY) {
-        for (const p of t.parts) { p.x = r2(p.x - b.minX); p.y = r2(p.y - b.minY); }
-        const s = this.state.layout.start;
-        this.state.layout.start = { ...s, x: s.x - b.minX, y: s.y - b.minY };
-      }
       this.renderTableParts();
       this.commit();
       if (fit) this.editor.fit();

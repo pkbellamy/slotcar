@@ -129,13 +129,22 @@
     if (p.type === 'circle') return fin(p.x) && fin(p.y) && p.r > 0 && (p.start === undefined || (fin(p.start) && fin(p.end)));
     return Array.isArray(p.points) && p.points.length >= 3 && p.points.every(q => Array.isArray(q) && fin(q[0]) && fin(q[1]));
   }
+  // Anchors (docs/TABLE-COVERAGE-DESIGN.md): points with a radius that layouts should
+  // touch or encircle, or keep clear of. They don't change the table's shape.
+  const ANCHOR_KINDS = ['touch', 'encircle', 'avoid'];
+  function normalizeAnchors(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter(a => a && ANCHOR_KINDS.includes(a.kind) && fin(a.x) && fin(a.y) && fin(a.r) && a.r > 0)
+      .map(a => ({ id: a.id || newId(), kind: a.kind, x: a.x, y: a.y, r: a.r }));
+  }
   function normalize(t) {
     const parts = t && Array.isArray(t.parts) ? t.parts.filter(validPart) : [];
+    const anchors = normalizeAnchors(t && t.anchors);
     if (parts.some(p => p.op !== 'cut')) {
-      return { parts: parts.map(p => ({ op: 'add', ...p, id: p.id || newId() })) };
+      return { parts: parts.map(p => ({ op: 'add', ...p, id: p.id || newId() })), anchors };
     }
     const w = t && +t.w > 0 ? +t.w : 72, h = t && +t.h > 0 ? +t.h : 36;
-    return { parts: [rect(0, 0, w, h)] };
+    return { parts: [rect(0, 0, w, h)], anchors };
   }
 
   const adds = t => t.parts.filter(p => p.op !== 'cut');
@@ -358,6 +367,6 @@
 
   root.SlotTable = {
     PART_TYPES, PRESETS, rect, fromPreset, normalize, contains, bounds, corners, edges, fitsTrack, distanceToEdge,
-    trace, traceOutline, outline, disconnected, describe, area, translate, clonePart,
+    trace, traceOutline, outline, disconnected, describe, area, translate, clonePart, ANCHOR_KINDS, newId,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

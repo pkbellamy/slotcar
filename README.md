@@ -29,6 +29,12 @@ the folder with any static server, e.g. `python3 -m http.server`.
   section or cut-out, and the table's size and area, and flags parts that don't
   touch the rest, parts too thin for track, and track left off the table. Your
   track shows faintly while you edit. Pieces hanging off the table turn red.
+- **Anchors**: from the same palette, place **Touch** (the track must pass within
+  its radius), **Encircle** (the loop must go around it, clear of its radius: a
+  mountain, a building) and **Avoid** (no track inside: scenery, a support post)
+  points. Drag to move, the ◆ handle sets the radius, and the properties panel
+  gives kind, position and radius. Anchors are drawn in the 2D view and on
+  thumbnails; track inside an avoid or encircle circle turns red and is flagged.
 - **Inventory**: quantity owned for each piece, live "used / owned" counts, and
   custom straights or curves (any length, radius, angle).
 - **Crossovers**: 90° and 45° crossover pieces. Pass through a crossover twice
@@ -78,9 +84,17 @@ the folder with any static server, e.g. `python3 -m http.server`.
   longer on it, the finder asks you to pick again. The
   finder uses one terminal per pair of lanes and never uses spares as straights;
   the editor warns if a layout has more terminals than lane pairs.
+  **Use the whole table** (Prefer, Require or Off) makes the finder use every
+  section of the table (the track reaches at least halfway into each, measured
+  from where it joins the rest) and every touch and encircle anchor. Prefer
+  steers half the searches toward them and lists layouts that use more of the
+  table first; Require keeps only layouts that use all of it, and says up front
+  if the pieces allowed can't reach that far. Thumbnails are tagged "whole table"
+  or "misses N"; the status panel's **Table use** row names what the current
+  layout misses, and those sections and anchors are outlined in orange.
 - **Save / load**: named saves in the browser (layout, table, settings), and
   JSON export/import of the whole project including inventory. Files carry a
-  version (2 since the table builder; version 1 files load unchanged); importing
+  version (3 since table anchors, 2 since the table builder; older files load unchanged); importing
   a newer file, or one with table parts this version doesn't know, says so.
 - **Print**: a page with the numbered layout diagram, parts list (needed, owned,
   to buy, support piers), lane lengths and design checks.
@@ -121,6 +135,7 @@ straights cannot make, so figure-8s are rarer with the default parts.
   for fit and edge checks
 - `js/geometry.js`: piece placement, sampling, closure/fit/overlap analysis
 - `js/catalog.js`: default Tyco inventory
+- `js/coverage.js`: table coverage: which sections and anchors a layout reaches (a 1" grid with walking-distance fields the finder steers by)
 - `js/generator.js`: randomized DFS layout search (loops, figure-8s and bridged loops) with a closing-tail lookup table
 - `js/tableview.js`: the Table view's canvas tool (palette drops, selection, move, resize, snapping)
 - `js/editor.js`: canvas rendering and mouse interaction

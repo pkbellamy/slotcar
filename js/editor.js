@@ -96,7 +96,7 @@
       }
       let band = z > 0.01 ? '#4a4f57' : '#3a3d42';
       if (an) {
-        if (an.off.has(p.index) || an.overlap.has(p.index)) band = '#7a2e2e';
+        if (an.off.has(p.index) || an.overlap.has(p.index) || (an.blocked && an.blocked.has(p.index))) band = '#7a2e2e';
         else if (an.missing && an.missing.has(p.index) && (p.def.virtual || p.def.radius <= G.TRACK.width / 2)) band = '#7a2e5a';
         else if (an.steep.has(p.index) || an.unlevel.has(p.index)) band = '#80561c';
         else if (an.unpaired.has(p.index)) band = '#5d4a73';
@@ -147,6 +147,68 @@
     ctx.lineTo(pose.x - s * size * 0.6, pose.y + c * size * 0.6);
     ctx.lineTo(pose.x + s * size * 0.6, pose.y - c * size * 0.6);
     ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+  }
+
+  // Anchors (docs/TABLE-COVERAGE-DESIGN.md): touch (blue ring), encircle (violet ring
+  // with an arrow around it) and avoid (red, hatched). `px` is one screen pixel in
+  // inches; `missed` holds the indexes of anchors the current layout misses.
+  const ANCHOR_COLOR = { touch: '#5cb8ff', encircle: '#c792ff', avoid: '#ff6b6b' };
+  function drawAnchors(ctx, anchors, px, opts) {
+    opts = opts || {};
+    const missed = opts.missed || new Set();
+    (anchors || []).forEach((a, k) => {
+      const col = ANCHOR_COLOR[a.kind] || '#ccc';
+      ctx.save();
+      ctx.beginPath(); ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2);
+      ctx.globalAlpha = 0.18; ctx.fillStyle = col; ctx.fill(); ctx.globalAlpha = 1;
+      if (a.kind === 'avoid') {
+        ctx.save(); ctx.clip();
+        ctx.strokeStyle = col; ctx.lineWidth = 1.2 * px; ctx.globalAlpha = 0.7;
+        ctx.beginPath();
+        const step = Math.max(1.5, 7 * px);
+        for (let d = -2 * a.r; d <= 2 * a.r; d += step) { ctx.moveTo(a.x + d - a.r, a.y - a.r); ctx.lineTo(a.x + d + a.r, a.y + a.r); }
+        ctx.stroke(); ctx.restore();
+      }
+      ctx.beginPath(); ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2);
+      ctx.lineWidth = (opts.thin ? 1 : 2) * px; ctx.strokeStyle = col; ctx.setLineDash(a.kind === 'touch' ? [5 * px, 3 * px] : []); ctx.stroke();
+      ctx.setLineDash([]);
+      if (a.kind === 'encircle' && !opts.thin) {
+        // A counter-clockwise arrow around the circle.
+        const R = a.r + Math.max(1.2, 6 * px), a0 = 0.3, a1 = 1.9;
+        ctx.beginPath(); ctx.arc(a.x, a.y, R, a0, a1); ctx.lineWidth = 1.5 * px; ctx.stroke();
+        const ex = a.x + R * Math.cos(a1), ey = a.y + R * Math.sin(a1), tx = -Math.sin(a1), ty = Math.cos(a1), hl = Math.max(0.8, 6 * px);
+        ctx.beginPath(); ctx.moveTo(ex + tx * hl, ey + ty * hl);
+        ctx.lineTo(ex - ty * hl * 0.6, ey + tx * hl * 0.6); ctx.lineTo(ex + ty * hl * 0.6, ey - tx * hl * 0.6); ctx.closePath();
+        ctx.fillStyle = col; ctx.fill();
+      }
+      if (!opts.thin) { ctx.beginPath(); ctx.arc(a.x, a.y, Math.max(0.3, 2.5 * px), 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill(); }
+      if (missed.has(k)) {
+        ctx.beginPath(); ctx.arc(a.x, a.y, a.r + 4 * px, 0, Math.PI * 2);
+        ctx.setLineDash([4 * px, 3 * px]); ctx.lineWidth = 2 * px; ctx.strokeStyle = '#ffb347'; ctx.stroke();
+      }
+      ctx.restore();
+    });
+  }
+  // Anchor labels (A1, A2, ...) in screen space.
+  function drawAnchorLabels(ctx, anchors, toScreen, sel) {
+    ctx.font = '600 11px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    (anchors || []).forEach((a, k) => {
+      const q = toScreen(a.x, a.y), t = `A${k + 1}`;
+      ctx.fillStyle = k === sel ? '#ffd23f' : ANCHOR_COLOR[a.kind] || '#ccc';
+      ctx.fillText(t, q.x + 6, q.y - 8);
+    });
+  }
+  // Sections the current layout misses: an orange dashed outline.
+  function drawMissedParts(ctx, table, idx, px) {
+    if (!idx || !idx.length) return;
+    ctx.save();
+    ctx.setLineDash([6 * px, 4 * px]); ctx.lineWidth = 2.5 * px; ctx.strokeStyle = '#ffb347';
+    for (const i of idx) {
+      const p = table.parts[i];
+      if (!p) continue;
+      ctx.beginPath(); T.PART_TYPES[p.type].trace(ctx, p); ctx.stroke();
+    }
+    ctx.restore();
   }
 
   class Editor {
@@ -352,6 +414,10 @@
       drawTrack(ctx, res.placed, { analysis: comp.analysis });
 
       ctx.globalAlpha = 1;
+      // Anchors, and the parts of the table this layout doesn't use.
+      const use = !app.tableEdit && app.tableUse && app.tableUse();
+      if (use && use.meas) drawMissedParts(ctx, t, use.meas.missed.filter(x => x.kind === 'section').map(x => x.part), 1 / view.s);
+      drawAnchors(ctx, t.anchors, 1 / view.s, { missed: use && use.meas ? new Set(use.meas.missed.filter(x => x.anchor !== undefined).map(x => x.anchor)) : null });
       if (app.tableEdit) this.tool.drawWorld(ctx);
 
       // Selection highlight.
@@ -380,6 +446,7 @@
       // Dimension and height labels (screen space).
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       if (view.s > 3) drawHeights(ctx, comp.analysis, (x, y) => ({ x: view.ox + x * view.s, y: view.oy - y * view.s }));
+      drawAnchorLabels(ctx, t.anchors, (x, y) => ({ x: view.ox + x * view.s, y: view.oy - y * view.s }), app.tableEdit ? app.selAnchor : -1);
       const tb = T.bounds(t), sx = x => view.ox + x * view.s, sy = y => view.oy - y * view.s;
       ctx.fillStyle = '#8b939c'; ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
       ctx.fillText(`${r1(tb.w)}" (${fmtFt(tb.w)})`, sx((tb.minX + tb.maxX) / 2), sy(tb.maxY) - 8);
@@ -407,6 +474,7 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, w, h);
     ctx.setTransform(s, 0, 0, -s, ox, oy);
     drawTable(ctx, table, 1 / s, { fill: '#2c4a33', edge: '#2c4a33', bg: '#15171a' });
+    drawAnchors(ctx, table.anchors, 1 / s, { thin: true });
     drawTrack(ctx, placed, { detail: false });
     ctx.lineWidth = 0.4;
     for (const p of placed) strokePiece(ctx, p, 0, 0.5, p.def.color || '#999');
@@ -422,6 +490,7 @@
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
     ctx.setTransform(s, 0, 0, -s, ox, oy);
     drawTable(ctx, table, 1 / s, { fill: '#eef3ee', edge: '#333', bg: '#fff', seam: '#9ab39a', grid: [[12, '#cfdccf', 1]] });
+    drawAnchors(ctx, table.anchors, 1 / s);
     drawTrack(ctx, result.placed, { analysis });
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -450,5 +519,5 @@
     ctx.fillText(`${r1(tb.h)}" (${fmtFt(tb.h)})`, 0, 0); ctx.restore();
   }
 
-  root.SlotEditor = { Editor, drawTrack, drawThumb, drawPrint, fmtFt };
+  root.SlotEditor = { Editor, drawTrack, drawThumb, drawPrint, drawAnchors, fmtFt, ANCHOR_COLOR };
 })(typeof window !== 'undefined' ? window : globalThis);

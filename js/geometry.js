@@ -216,6 +216,9 @@
     const T = root.SlotTable;
     const half = TRACK.width / 2, step = 1;
     const off = new Set(), overlap = new Set(), steep = new Set(), unlevel = new Set(), unpaired = new Set();
+    // Track inside an avoid anchor's circle or an encircle anchor's object.
+    const blocked = new Set();
+    const keepOut = table && table.anchors ? table.anchors.filter(a => a.kind === 'avoid' || a.kind === 'encircle') : [];
     const bbox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
     const pts = [];
     const byUid = {};
@@ -227,6 +230,7 @@
           bbox.minX = Math.min(bbox.minX, q.x); bbox.maxX = Math.max(bbox.maxX, q.x);
           bbox.minY = Math.min(bbox.minY, q.y); bbox.maxY = Math.max(bbox.maxY, q.y);
           if (table && !T.contains(table, q.x, q.y)) off.add(p.index);
+          if (keepOut.length && !blocked.has(p.index) && keepOut.some(a => Math.hypot(q.x - a.x, q.y - a.y) < a.r - 0.01)) blocked.add(p.index);
         }
       }
       const n = sampleCount(p.def, step), L = pieceLength(p.def);
@@ -277,7 +281,7 @@
 
     const sup = planSupports(result, table, pts, trackLen);
 
-    return { off, overlap, steep, unlevel, unpaired, piers: sup.piers, unsupported: sup.unsupported, unsupportedAt: sup.unsupportedAt,
+    return { off, blocked, overlap, steep, unlevel, unpaired, piers: sup.piers, unsupported: sup.unsupported, unsupportedAt: sup.unsupportedAt,
       bbox: result.placed.length ? bbox : null };
   }
 

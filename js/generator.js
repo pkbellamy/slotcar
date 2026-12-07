@@ -21,6 +21,7 @@
   const POS_TOL = 0.3;       // closure position tolerance (inches)
   const ARC_GAP = 6;         // ignore collisions between points this close along the track
   const NODES_PER_RESTART = 4000;
+  const GUIDED_NODES = 1500;        // guided restarts give up sooner: their first choices matter most
   const Q = 0.25;
   const MIN_X_ANGLE = 35;    // a bridge must cross the track below at least this steeply
   const EASE = 9;            // ramps climb at half the grade over their first and last 9"
@@ -258,6 +259,7 @@
     }
     function pickStart() {
       if (placeTerm && mode !== 'x') return pickTermStart();
+      if (guided && Math.random() < 0.7 && pickGuidedStart()) return true;
       for (let k = 0; k < 400; k++) {
         const x = tb.minX + Math.random() * tb.w, y = tb.minY + Math.random() * tb.h;
         if (!T.fitsTrack(table, x, y, half)) continue;
@@ -305,8 +307,109 @@
     // lookup is conservative).
     const GR = 0.25, gw = Math.ceil(tb.w / GR) + 1, gh = Math.ceil(tb.h / GR) + 1;
     const fitGrid = new Uint8Array(gw * gh);
+    const keepOut = (table.anchors || []).filter(a => a.kind === 'avoid' || a.kind === 'encircle');
     for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
-      fitGrid[j * gw + i] = T.fitsTrack(table, tb.minX + i * GR, tb.minY + j * GR, half + G.TRACK.width * (K - 1) + GR * 0.71) ? 1 : 0;
+      const x = tb.minX + i * GR, y = tb.minY + j * GR, rr = half + G.TRACK.width * (K - 1) + GR * 0.71;
+      fitGrid[j * gw + i] = T.fitsTrack(table, x, y, rr) && !keepOut.some(a => Math.hypot(x - a.x, y - a.y) < a.r + rr) ? 1 : 0;
+    }
+
+    // Using the whole table (docs/TABLE-COVERAGE-DESIGN.md): sections to reach halfway
+    // into, anchors to touch or encircle. 'prefer' steers half the restarts and ranks
+    // fuller layouts first; 'require' steers every restart and keeps only layouts that
+    // meet every target.
+    const covMode = opts.coverage === 'require' || opts.coverage === 'prefer' ? opts.coverage : 'off';
+    const cover = root.SlotCover ? root.SlotCover.build(table, K) : null;
+    const covOn = !!(cover && cover.targets.length && covMode !== 'off');
+    const mustAll = covOn && covMode === 'require';
+    const REACH = covOn ? cover.reachBits : 0;
+    const reachTargets = covOn ? cover.targets.filter(t => t.goal) : [];
+    const encTargets = covOn ? cover.targets.filter(t => t.kind === 'encircle') : [];
+    const vis = new Uint32Array(maxPieces + 3);   // targets reached, per search depth
+    let guided = false, homeField = null;
+    const covNotes = cover ? cover.notes.slice() : [];
+    if (covOn && cover.minLoop) {
+      const budget = cap(byLen, lens, maxPieces);
+      if (cover.minLoop * 0.9 > budget) {
+        const msg = `Reaching every part of the table needs at least about ${Math.round(cover.minLoop)}" (${(cover.minLoop / 12).toFixed(1)} ft) of track; ` +
+          `the pieces allowed (max ${maxPieces}) give at most ${Math.round(budget)}". Add track, raise the maximum pieces, or drop a section or anchor.`;
+        if (mustAll) return fail(msg);
+        covNotes.push(msg);
+      }
+    }
+    // World position of a point given relative to the start pose.
+    const wx = (rx, ry) => S.x + S.c * rx - S.s * ry, wy = (rx, ry) => S.y + S.s * rx + S.c * ry;
+    // Coverage of a closed layout (the inner track's centre line).
+    function coverageOf(placed) {
+      return root.SlotCover.measure(cover, root.SlotCover.centreLine(placed));
+    }
+    // Start inside a target: a goal cell of a section or touch anchor, or beside an
+    // encircle anchor heading around it (loops turn counter-clockwise).
+    function pickGuidedStart() {
+      const all = reachTargets.length + encTargets.length;
+      for (let k = 0; k < 60; k++) {
+        const u = (Math.random() * all) | 0;
+        let x, y, h;
+        if (u < reachTargets.length) {
+          const t = reachTargets[u], c = t.goal[(Math.random() * t.goal.length) | 0];
+          x = cover.minX + (c % cover.cw) * root.SlotCover.CG + (Math.random() - 0.5);
+          y = cover.minY + ((c / cover.cw) | 0) * root.SlotCover.CG + (Math.random() - 0.5);
+          h = randomHeading();
+        } else {
+          const a = encTargets[u - reachTargets.length], th = Math.random() * 2 * Math.PI;
+          const rho = a.r + half + G.TRACK.width * (K - 1) + 1 + Math.random() * 8;
+          x = a.x + rho * Math.cos(th); y = a.y + rho * Math.sin(th);
+          h = th / G.DEG + 90;
+        }
+        S.x = Math.round(x * 4) / 4; S.y = Math.round(y * 4) / 4;
+        setHeading(h);
+        if (onTable(0, 0)) return true;
+      }
+      return false;
+    }
+    // Move order at depth d: on guided restarts, toward the nearest target not yet
+    // reached (then back toward the start), with some randomness.
+    const NOISE = 10;
+    function orderAt(d) {
+      if (!guided) return orderMoves();
+      const unmet = REACH & ~vis[d];
+      const sc0 = moves.map((mv, k) => {
+        const r = rel(mv.i, mv.dir, ph[d]), ex = px[d] + r.ex, ey = py[d] + r.ey;
+        const X = wx(ex, ey), Y = wy(ex, ey), c = cover.cellAt(X, Y);
+        let v = Infinity, field = null;
+        if (c >= 0) {
+          if (unmet) {
+            for (const t of reachTargets) if ((unmet & t.bit) && t.dist[c] < v) { v = t.dist[c]; field = t.dist; }
+          } else if (homeField) { v = homeField[c]; field = homeField; }
+        }
+        if (!field) v = unmet ? 1e6 : Math.hypot(ex, ey);
+        else if (ALIGN) {
+          // Prefer pieces that end heading down the distance field, not across it.
+          const g = downhill(field, c);
+          if (g) {
+            const hw = (S.h + ph[d] + r.dh) * G.DEG;
+            v += ALIGN * (1 - (Math.cos(hw) * g[0] + Math.sin(hw) * g[1]));
+          }
+        }
+        return { k, v: (isFinite(v) ? v : 1e6) + Math.random() * NOISE };
+      });
+      return sc0.sort((a, b) => a.v - b.v).map(o => o.k);
+    }
+    const ALIGN = 12;                 // inches of penalty for a piece ending at right angles to the way
+    // Unit vector (world) toward falling distance in a field, from the cell's neighbours.
+    function downhill(field, c) {
+      const cw = cover.cw, i = c % cw, j = (c / cw) | 0, f0 = field[c];
+      let gx = 0, gy = 0;
+      for (let oy = -1; oy <= 1; oy++) for (let ox = -1; ox <= 1; ox++) {
+        if (!ox && !oy) continue;
+        const ni = i + ox, nj = j + oy;
+        if (ni < 0 || nj < 0 || ni >= cw || nj >= cover.ch) continue;
+        const f = field[nj * cw + ni];
+        if (!isFinite(f)) continue;
+        const drop = (f0 - f) / Math.hypot(ox, oy);
+        gx += drop * ox; gy += drop * oy;
+      }
+      const L = Math.hypot(gx, gy);
+      return L > 1e-9 ? [gx / L, gy / L] : null;
     }
     const onTable = (rx, ry) => {
       const i = Math.round((S.x + S.c * rx - S.s * ry - tb.minX) / GR), j = Math.round((S.y + S.s * rx + S.c * ry - tb.minY) / GR);
@@ -368,14 +471,20 @@
         ev = evaluate(s.map(m => ({ defId: defs[m.i].id, dir: m.dir })), start, pairs);
         if (!ev) return;
       }
+      let cov = null;
+      if (cover && cover.targets.length) {
+        const placed = ev ? ev.res.base.placed : G.computeLayout({ start, pieces: s.map(m => ({ defId: defs[m.i].id, dir: m.dir })) }, byId).placed;
+        cov = coverageOf(placed);
+        if (mustAll && !cov.all) return;
+      }
       // Raise the best only for a layout that passed every check and was stored;
       // otherwise a rejected layout could hide all the real ones at the end.
-      if (addResult(s, total, start, ev) && goal !== 'any' && score > best) best = score;
+      if (addResult(s, total, start, ev, cov) && goal !== 'any' && score > best) best = score;
     }
 
     // Same-shape layouts collapse to one result; keep the one that scores better
     // (e.g. a 9" straight split into 6" + 3" has the same shape but more pieces).
-    function addResult(s, total, start, ev) {
+    function addResult(s, total, start, ev, cov) {
       const key = shapeKey(s, defs);
       const old = found.get(key);
       if (old) {
@@ -390,6 +499,7 @@
         count: s.length,
         crossovers: s.filter(m => isX[m.i]).length / 2,
         bridges: ev ? ev.bridges : 0,
+        cover: cov ? { met: cov.met.length, total: cov.total, missed: cov.missed.map(t => t.label) } : null,
       });
       return true;
     }
@@ -406,12 +516,16 @@
 
       // The whole track width must stay on the table.
       for (let k = 1; k <= r.n; k++) if (!onTable(x0 + r.xs[k], y0 + r.ys[k])) return 0;
+      // Targets reached so far, with this piece.
+      let m = vis[d];
+      if (REACH) for (let k = 1; k <= r.n; k++) m |= cover.maskAt(wx(x0 + r.xs[k], y0 + r.ys[k]), wy(x0 + r.xs[k], y0 + r.ys[k]));
 
       // Closing (only toward the start pose, in the final phase).
       const targets = targetsAt(d);
       const final = mode !== 'x' || phase[d] === 1;
       const dist0 = Math.hypot(nx, ny);
       const closes = final && dist0 < POS_TOL && targets[0].turns.some(t => Math.abs(nt - t) < 0.5);
+      if (closes && mustAll && (m & REACH) !== REACH) return 0;
 
       if (!closes) {
         // Must still be able to reach a target pose with a matching total turn.
@@ -425,6 +539,19 @@
           if (tg.turns.some(t => Math.abs(t - nt) <= tc)) { ok = true; break; }
         }
         if (!ok) return 0;
+        // Require: the pieces left must be able to reach every missing target and
+        // get back to the start (walking distances, with a little slack for the grid).
+        const unmet = mustAll ? REACH & ~m : 0;
+        if (unmet) {
+          if (partner < 0) take(mv);
+          const lenCap = cap(byLen, lens, maxChain - d - 1);
+          if (partner < 0) give(mv);
+          const X = wx(nx, ny), Y = wy(nx, ny);
+          for (const t of reachTargets) {
+            if (!(unmet & t.bit)) continue;
+            if ((cover.distAt(t, X, Y) + t.home) * 0.9 - 3 > lenCap) return 0;
+          }
+        }
       }
 
       // Skip branches that can no longer reach the piece minimum.
@@ -486,7 +613,7 @@
         gridAdd(w); w++;
       }
       sc[d1] = w; sLen[d1] = s0 + segLen; crN[d1] = ncr;
-      px[d1] = nx; py[d1] = ny; ph[d1] = ph[d] + r.dh; turn[d1] = nt;
+      px[d1] = nx; py[d1] = ny; ph[d1] = ph[d] + r.dh; turn[d1] = nt; vis[d1] = m;
       phase[d1] = phase[d];
       return 2;
     }
@@ -572,7 +699,7 @@
             for (let k = d; k <= dd; k++) { orders[k] = []; idx[k] = 0; }
             depth = dd + 1;
             tryClosingTails(depth);
-            orders[depth] = orderMoves(); idx[depth] = 0;
+            orders[depth] = orderAt(depth); idx[depth] = 0;
             return true;
           }
         }
@@ -588,10 +715,14 @@
       phase[0] = 0; crN[0] = 0;
       restartNodes = 0; restarts++;
       mode = modeCycle[restarts % modeCycle.length];
+      guided = covOn && (mustAll || Math.random() < 0.5);
       if (!pickStart()) { depth = -1; return; }
+      vis[0] = REACH ? cover.maskAt(S.x, S.y) : 0;
+      for (const t of reachTargets) t.home = cover.distAt(t, S.x, S.y);
+      homeField = guided ? cover.fieldFrom(S.x, S.y) : null;
       maxChain = maxPieces + (mode === 'x' ? 1 : 0);
       if (mode !== 'x') {
-        orders[0] = opts.requireTerminal ? [moves.findIndex(m => m.i === termIdx)] : orderMoves();
+        orders[0] = opts.requireTerminal ? [moves.findIndex(m => m.i === termIdx)] : orderAt(0);
         idx[0] = 0; depth = 0;
         return;
       }
@@ -607,7 +738,7 @@
       orders[0] = []; idx[0] = 0; depth = 0;
       if (place(0, { i: xIdx, dir: 1 }, -1) !== 2) { depth = -1; return; }
       depth = 1;
-      orders[1] = orderMoves(); idx[1] = 0;
+      orders[1] = orderAt(1); idx[1] = 0;
     }
 
     // One search node. Returns false when the search space for this restart is exhausted.
@@ -628,7 +759,7 @@
       if (mode === 'x' && phase[depth] === 0) {
         if (tryCrossing(depth)) return true;
       } else tryClosingTails(depth);
-      orders[depth] = orderMoves(); idx[depth] = 0;
+      orders[depth] = orderAt(depth); idx[depth] = 0;
       return true;
     }
 
@@ -665,7 +796,7 @@
       n = n / K;
       if (n > maxPieces) return null;
       const an = G.analyze(res, table, settings);
-      if (an.off.size || an.unpaired.size) return null;
+      if (an.off.size || an.unpaired.size || an.blocked.size) return null;
       if (!an.overlap.size) return { res, count: n, pieces: flat, bridges: 0 };
       if (!maxBridges) return null;
       const hb = assignHeights(flat, start, res);
@@ -818,8 +949,9 @@
         growSteps++;
         const seq = pieces.map(p => ({ i: idx0[p.defId], dir: p.dir }));
         const sc = goal === 'count' ? ev.count : ev.res.base.length;
-        const stored = (opts.requireTerminal ? seq.some(m => m.i === termIdx) : true) &&
-          (!placeTerm || terminalPlaced(pieces, cur.start)) && addResult(seq, ev.res.base.length, { ...cur.start }, ev);
+        const cov = cover && cover.targets.length ? coverageOf(ev.res.base.placed) : null;
+        const stored = (opts.requireTerminal ? seq.some(m => m.i === termIdx) : true) && (!mustAll || cov.all) &&
+          (!placeTerm || terminalPlaced(pieces, cur.start)) && addResult(seq, ev.res.base.length, { ...cur.start }, ev, cov);
         if (stored && sc > best) best = sc;
         return true;
       }
@@ -845,7 +977,10 @@
       } else if (goal === 'length') {
         results = results.filter(r => r.length >= best - margin(best)).sort((a, b) => b.length - a.length || pc(b) - pc(a));
       } else results.sort((a, b) => b.length - a.length || pc(a) - pc(b));
-      cb.done({ results, nodes, restarts, exhausted, best, goal, growSteps, maxBridges, elapsed: performance.now() - t0 });
+      // Prefer: layouts that use more of the table first (stable, so each group keeps its order).
+      if (covOn) results.sort((a, b) => (b.cover ? b.cover.met : 0) - (a.cover ? a.cover.met : 0));
+      cb.done({ results, nodes, restarts, exhausted, best, goal, growSteps, maxBridges, elapsed: performance.now() - t0,
+        coverage: cover && cover.targets.length ? { mode: covMode, targets: cover.targets.map(t => t.label), notes: covNotes } : { mode: covMode, targets: [], notes: covNotes } });
     }
 
     // In a maximize mode the search pauses at checkpoints (every 20% of the time) to
@@ -868,7 +1003,7 @@
         for (let k = 0; k < 2000; k++) {
           // Each restart starts somewhere new on the table, so an exhausted restart
           // never means everything has been searched: keep going until time runs out.
-          if (!stepOnce() || restartNodes >= NODES_PER_RESTART) restart();
+          if (!stepOnce() || restartNodes >= (guided ? GUIDED_NODES : NODES_PER_RESTART)) restart();
         }
       }
       const elapsed = performance.now() - t0;

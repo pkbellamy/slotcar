@@ -41,6 +41,14 @@
     hole: { label: 'Round hole', title: 'A round hole in the table (6" radius)', make: () => [circle(6, 'cut')] },
   };
 
+  // Anchors the layout finder must touch, go around, or keep out of (radius 6").
+  const ANCHORS = {
+    touch: { label: 'Touch', title: 'Touch anchor: the track must pass within its radius' },
+    encircle: { label: 'Encircle', title: 'Encircle anchor: the loop must go around it, clear of its radius (a mountain, a building)' },
+    avoid: { label: 'Avoid', title: 'Avoid anchor: no track inside its radius (scenery, a support post)' },
+  };
+  const ANCHOR_R = 6;
+
   const partBounds = p => T.PART_TYPES[p.type].bounds(p);
   function groupBounds(parts) {
     const b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
@@ -74,6 +82,7 @@
       this.drawing = null;  // polygon being drawn: { op, pts, hover }
     }
     get parts() { return this.app.state.table.parts; }
+    get anchors() { return this.app.state.table.anchors || []; }
     get step() { return this.app.tableSnap(); }
     get s() { return this.ed.view.s; }
     toScreen(x, y) { const v = this.ed.view; return { x: v.ox + x * v.s, y: v.oy - y * v.s }; }
@@ -123,6 +132,8 @@
 
     // Handles of the selected part (one part selected): { kind, x, y, ... } in world units.
     handles() {
+      const ak = this.app.selAnchor, a = ak >= 0 && this.anchors[ak];
+      if (a && !this.drawing) return [{ kind: 'arad', x: a.x + a.r, y: a.y }];
       const sel = this.app.selParts;
       if (sel.length !== 1 || this.drawing) return [];
       const i = sel[0], p = this.parts[i], s = this.s, out = [];
@@ -162,6 +173,15 @@
     }
     // The part under the point; where parts overlap, the smallest (so cut-outs and
     // small sections on a big one can be picked).
+    // The anchor under the point (its circle, or near its centre); the smallest wins.
+    hitAnchor(pt) {
+      let best = -1, br = Infinity;
+      this.anchors.forEach((a, k) => {
+        const d = Math.hypot(pt.x - a.x, pt.y - a.y);
+        if ((d <= a.r || d * this.s <= 8) && a.r < br) { br = a.r; best = k; }
+      });
+      return best;
+    }
     hitPart(pt) {
       let best = -1, ba = Infinity;
       this.parts.forEach((p, i) => {
@@ -180,6 +200,7 @@
         return { mode: e.button === 0 ? 'draw' : 'pan' };
       }
       const h = e.button === 0 ? this.hitHandle(pt.sx, pt.sy) : null;
+      if (h && h.kind === 'arad') return { mode: 'arad', k: this.app.selAnchor, base: copy(this.anchors[this.app.selAnchor]), p0: { x: pt.x, y: pt.y } };
       if (h) {
         const i = this.app.selParts[0], base = copy(this.parts[i]);
         const d = { mode: h.kind, h, i, base, p0: { x: pt.x, y: pt.y } };
@@ -190,6 +211,11 @@
           d.a0 = Math.atan2(pt.y - d.c.y, pt.x - d.c.x) / DEG;
         }
         return d;
+      }
+      const ah = e.button === 0 ? this.hitAnchor(pt) : -1;
+      if (ah >= 0) {
+        this.app.selectAnchor(ah);
+        return { mode: 'anchor', k: ah, base: copy(this.anchors[ah]) };
       }
       const hit = e.button === 0 ? this.hitPart(pt) : -1;
       if (hit < 0) return { mode: 'pan', clear: e.button === 0 && !e.shiftKey };
@@ -207,6 +233,20 @@
       const s = this.s, free = e.altKey;
       const m = d.p0 && { x: d.p0.x + dx / s, y: d.p0.y - dy / s };   // mouse, world
       const parts = this.parts;
+      if (d.mode === 'anchor') {
+        const a = this.anchors[d.k], q = this.snapPoint(d.base.x + dx / s, d.base.y - dy / s, new Set(), free);
+        a.x = q.x; a.y = q.y;
+        this.app.tableChanged(true);
+        return;
+      }
+      if (d.mode === 'arad') {
+        const a = this.anchors[d.k];
+        let r = Math.max(0.5, Math.hypot(m.x - d.base.x, m.y - d.base.y));
+        if (!free) r = Math.max(0.5, roundTo(r, this.step));
+        a.r = r2(r);
+        this.app.tableChanged(true);
+        return;
+      }
       if (d.mode === 'part') {
         const b = groupBounds(d.base);
         const mv = this.snapMove(b, dx / s, -dy / s, new Set(d.sel), free);
@@ -287,7 +327,7 @@
       const app = this.app;
       if (d.mode === 'draw') { this.ed.draw(); return; }
       if (!d.moved) {
-        if (d.mode === 'pan' && d.clear) app.setPartSelection([]);
+        if (d.mode === 'pan' && d.clear) { app.setPartSelection([]); app.selectAnchor(-1); }
         else if (d.mode === 'part' && d.toggle) app.setPartSelection(d.sel.filter(i => i !== d.hit));
         else if (d.mode === 'part' && !d.toggle && !d.shift && d.sel.length > 1) app.setPartSelection([d.hit]);
         this.ed.draw();
@@ -339,9 +379,9 @@
           const k = ((Math.round(a / 45) % 4) + 4) % 4;
           return ['ew-resize', 'nesw-resize', 'ns-resize', 'nwse-resize'][k];
         }
-        return h.kind === 'rot' ? 'grab' : h.kind === 'mid' ? 'copy' : 'crosshair';
+        return h.kind === 'rot' ? 'grab' : h.kind === 'mid' ? 'copy' : h.kind === 'arad' ? 'ew-resize' : 'crosshair';
       }
-      return this.hitPart(pt) >= 0 ? 'move' : '';
+      return this.hitAnchor(pt) >= 0 || this.hitPart(pt) >= 0 ? 'move' : '';
     }
 
     // ---- Polygon tool -------------------------------------------------------------
@@ -389,9 +429,24 @@
       const m = this.snapMove(b, dx0, dy0, new Set(), free);
       return made.map(p => T.translate(p, m.dx, m.dy));
     }
-    dragOver(key, pt, free) { this.ghost = this.place(key, pt, free); this.ed.draw(); }
-    dragEnd() { this.ghost = null; this.guides = []; this.ed.draw(); }
+    // An anchor of kind `kind` centred on pt, snapped.
+    placeAnchor(kind, pt, free) {
+      const q = this.snapPoint(pt.x, pt.y, new Set(), free);
+      return { kind, x: q.x, y: q.y, r: ANCHOR_R };
+    }
+    dragOver(key, pt, free) {
+      if (key.startsWith('anchor:')) { this.ghost = null; this.ghostAnchor = this.placeAnchor(key.slice(7), pt, free); }
+      else this.ghost = this.place(key, pt, free);
+      this.ed.draw();
+    }
+    dragEnd() { this.ghost = null; this.ghostAnchor = null; this.guides = []; this.ed.draw(); }
     drop(key, pt, free) {
+      if (key.startsWith('anchor:')) {
+        const a = this.placeAnchor(key.slice(7), pt, free);
+        this.ghostAnchor = null; this.guides = [];
+        this.app.addAnchor(a);
+        return;
+      }
       const parts = this.place(key, pt, free);
       this.ghost = null; this.guides = [];
       this.app.addParts(parts);
@@ -420,6 +475,12 @@
           ctx.setLineDash([5 / s, 4 / s]); ctx.lineWidth = 1.5 / s; ctx.strokeStyle = '#6fa8ff'; ctx.stroke();
         }
       }
+      const ak = app.selAnchor, sa = ak >= 0 && this.anchors[ak];
+      if (sa) {
+        ctx.beginPath(); ctx.arc(sa.x, sa.y, sa.r + 3 / s, 0, Math.PI * 2);
+        ctx.setLineDash([]); ctx.lineWidth = 2 / s; ctx.strokeStyle = '#ffd23f'; ctx.stroke();
+      }
+      if (this.ghostAnchor) root.SlotEditor.drawAnchors(ctx, [this.ghostAnchor], 1 / s);
       const dr = this.drawing;
       if (dr && dr.pts.length) {
         const pts = dr.hover ? [...dr.pts, [dr.hover.x, dr.hover.y]] : dr.pts;
@@ -470,6 +531,13 @@
         label(partBounds(p), `#${i + 1}${p.op === 'cut' ? ' cut' : ''}  ${T.PART_TYPES[p.type].describe(p)}`,
           app.selParts.includes(i) ? '#ffd23f' : p.op === 'cut' ? '#e0a96d' : '#e6e6e6');
       });
+      const sa = app.selAnchor >= 0 && this.anchors[app.selAnchor];
+      if (sa) {
+        const q = this.toScreen(sa.x, sa.y), txt = `r ${r2(sa.r)}"  at ${r2(sa.x)}, ${r2(sa.y)}`;
+        const tw = ctx.measureText(txt).width + 10, y = q.y + sa.r * this.s + 18;
+        ctx.fillStyle = 'rgba(20,22,26,.85)'; ctx.fillRect(q.x - tw / 2, y - 10, tw, 20);
+        ctx.fillStyle = '#ffd23f'; ctx.fillText(txt, q.x, y);
+      }
       if (this.ghost) { const g = groupBounds(this.ghost); label(g, `${r2(g.maxX - g.minX)}" × ${r2(g.maxY - g.minY)}" at ${r2(g.minX)}, ${r2(g.minY)}`, '#9fc3ff'); }
 
       // Handles of the selected part.
@@ -481,7 +549,7 @@
           ctx.beginPath(); ctx.moveTo(f.x, f.y); ctx.lineTo(q.x, q.y); ctx.stroke();
           ctx.beginPath(); ctx.arc(q.x, q.y, HANDLE + 1, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
           ctx.beginPath(); ctx.arc(q.x, q.y, HANDLE - 2, -2.4, 1.6); ctx.stroke();   // ⟳ mark
-        } else if (hd.kind === 'corner' || hd.kind === 'radius') {
+        } else if (hd.kind === 'corner' || hd.kind === 'radius' || hd.kind === 'arad') {
           ctx.beginPath(); ctx.moveTo(q.x, q.y - HANDLE - 1); ctx.lineTo(q.x + HANDLE + 1, q.y); ctx.lineTo(q.x, q.y + HANDLE + 1); ctx.lineTo(q.x - HANDLE - 1, q.y); ctx.closePath();
           ctx.fillStyle = '#ffd23f'; ctx.fill();
         } else if (hd.kind === 'vtx') {
@@ -512,5 +580,5 @@
     }
   }
 
-  root.SlotTableView = { TableTool, PALETTE, groupBounds, MIN_SIZE };
+  root.SlotTableView = { TableTool, PALETTE, ANCHORS, ANCHOR_R, groupBounds, MIN_SIZE };
 })(typeof window !== 'undefined' ? window : globalThis);

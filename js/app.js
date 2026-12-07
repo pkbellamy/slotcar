@@ -7,7 +7,7 @@
   // Saved files and saves: version 1 had rectangle tables only; version 2 adds cut-outs,
   // rotation, rounded corners, polygons and circles (see SlotTable). Version 1 files
   // load unchanged.
-  const FILE_VERSION = 2;
+  const FILE_VERSION = 3;   // 3: table anchors
   const $ = id => document.getElementById(id);
   const clone = o => JSON.parse(JSON.stringify(o));
   const r2 = v => Math.round(v * 100) / 100;
@@ -26,7 +26,7 @@
 
   const app = {
     state: null, computed: null, history: [], future: [], editor: null,
-    tableEdit: false, selParts: [], view: '2d',
+    tableEdit: false, selParts: [], selAnchor: -1, view: '2d',
 
     init() {
       // Hosted as a claude.ai artifact, file saves go through the downloads capability.
@@ -94,6 +94,7 @@
       this.state.layout = h.layout; this.state.table = h.table;
       this.state.selected = -1;
       this.selParts = this.selParts.filter(i => i < this.state.table.parts.length);
+      if (this.selAnchor >= (this.state.table.anchors || []).length) this.selAnchor = -1;
       this.renderTableParts();
       this.commit();
       if (tableChanged) this.editor.draw();
@@ -266,10 +267,77 @@
     tableSnap() { return +this.state.settings.tableSnap === 0.5 ? 0.5 : 1; },
     setPartSelection(sel) {
       this.selParts = [...new Set(sel)].filter(i => i >= 0 && i < this.state.table.parts.length);
+      if (this.selParts.length) this.selAnchor = -1;
       this.renderTableParts();
       this.editor.draw();
     },
     selectPart(i) { this.setPartSelection(i >= 0 ? [i] : []); },
+
+    // ---- Anchors (docs/TABLE-COVERAGE-DESIGN.md) --------------------------------
+
+    selectAnchor(k) {
+      this.selAnchor = k >= 0 && k < (this.state.table.anchors || []).length ? k : -1;
+      if (this.selAnchor >= 0) this.selParts = [];
+      this.renderTableParts();
+      this.editor.draw();
+    },
+    addAnchor(a) {
+      this.pushHistory();
+      const t = this.state.table;
+      if (!t.anchors) t.anchors = [];
+      t.anchors.push({ id: T.newId(), kind: a.kind, x: a.x, y: a.y, r: a.r });
+      this.selParts = []; this.selAnchor = t.anchors.length - 1;
+      this.commitTable(false);
+    },
+    setAnchor(k, key, v) {
+      const a = (this.state.table.anchors || [])[k];
+      if (!a) return;
+      if (key === 'kind') { if (!T.ANCHOR_KINDS.includes(v) || a.kind === v) return; }
+      else { if (!isFinite(v)) return; if (key === 'r') v = Math.max(0.5, v); }
+      this.pushHistory();
+      a[key] = v;
+      this.commitTable(false);
+    },
+    removeAnchor(k) {
+      const t = this.state.table;
+      if (!t.anchors || !t.anchors[k]) return;
+      this.pushHistory();
+      t.anchors.splice(k, 1);
+      this.selAnchor = -1;
+      this.commitTable(false);
+    },
+    duplicateAnchor(k) {
+      const a = (this.state.table.anchors || [])[k];
+      if (a) this.addAnchor({ ...a, x: a.x + 2 * a.r + 2 });
+    },
+    nudgeAnchor(k, dx, dy) {
+      const a = (this.state.table.anchors || [])[k];
+      if (!a) return;
+      if (!this.nudging) this.pushHistory();
+      clearTimeout(this.nudging); this.nudging = setTimeout(() => { this.nudging = null; }, 600);
+      a.x = Math.round((a.x + dx) * 100) / 100; a.y = Math.round((a.y + dy) * 100) / 100;
+      this.commitTable(false);
+    },
+
+    // How well the current layout uses the table: the coverage model (cached per
+    // table and track count) and, for a closed layout, what it meets and misses.
+    tableUse() {
+      if (!window.SlotCover) return null;
+      const t = this.state.table, K = this.lanes() / 2;
+      const sig = JSON.stringify([t.parts, t.anchors || [], K]);
+      if (!this._cover || this._cover.sig !== sig) {
+        // Not while a table part is being dragged: rebuilding takes tens of ms.
+        if (this.editor && this.editor.drag && this.editor.drag.table && this.editor.drag.moved) return null;
+        this._cover = { sig, model: SlotCover.build(t, K) };
+      }
+      const model = this._cover.model, res = this.computed.result;
+      if (!model.targets.length) return { model, meas: null };
+      if (this._cover.res !== res) {
+        this._cover.res = res;
+        this._cover.meas = res.closed && res.placed.length ? SlotCover.measure(model, SlotCover.centreLine(res.base ? res.base.placed : res.placed)) : null;
+      }
+      return { model, meas: this._cover.meas };
+    },
     // During a drag (live) only recompute and redraw; otherwise save too.
     tableChanged(live) {
       if (live) this.refresh(); else this.commitTable(false);
@@ -445,6 +513,27 @@
         };
         box.appendChild(btn);
       }
+      // Anchors: points the layout finder must touch, go around, or keep out of.
+      box.appendChild(Object.assign(document.createElement('span'), { className: 'pal-sep' }));
+      for (const [kind, it] of Object.entries(V.ANCHORS)) {
+        const btn = document.createElement('button'), col = E.ANCHOR_COLOR[kind];
+        btn.className = 'pal anchor';
+        btn.draggable = true; btn.title = it.title + ' · drag onto the table, or click to add';
+        const mark = kind === 'avoid' ? `<path d="M7 3L15 13M11 3L15 8M7 8L11 13" stroke="${col}" stroke-width="1"/>`
+          : kind === 'encircle' ? `<path d="M17 4A7 6 0 1 1 13 2" fill="none" stroke="${col}" stroke-width="1"/>` : `<circle cx="11" cy="8" r="1.4" fill="${col}"/>`;
+        btn.innerHTML = `<svg viewBox="0 0 22 16" aria-hidden="true"><circle cx="11" cy="8" r="5" fill="${col}33" stroke="${col}" stroke-width="1.2" ${kind === 'touch' ? 'stroke-dasharray="2 1.2"' : ''}/>${mark}</svg><span>${it.label}</span>`;
+        btn.addEventListener('dragstart', e => {
+          this.editor.paletteKey = 'anchor:' + kind;
+          e.dataTransfer.setData('application/x-slot-part', 'anchor:' + kind);
+          e.dataTransfer.effectAllowed = 'copy';
+        });
+        btn.addEventListener('dragend', () => { this.editor.paletteKey = null; this.editor.tool.dragEnd(); });
+        btn.onclick = () => {
+          const ed = this.editor, c = { x: (ed.w / 2 - 130 - ed.view.ox) / ed.view.s, y: (ed.view.oy - ed.h / 2) / ed.view.s };
+          this.addAnchor(ed.tool.placeAnchor(kind, c, false));
+        };
+        box.appendChild(btn);
+      }
       // Keep the properties panel below the palette bar, however many rows it takes.
       new ResizeObserver(() => { $('tblProps').style.top = ($('tblBar').offsetHeight + 16) + 'px'; }).observe($('tblBar'));
       const snap = $('tblSnap');
@@ -464,7 +553,16 @@
       let h = '';
       const name = p => p.op === 'cut' ? 'Cut-out' : 'Section';
       const shape = p => ({ rect: p.angle ? 'rotated rectangle' : p.r ? 'rounded rectangle' : 'rectangle', poly: 'polygon', circle: p.start === undefined ? 'circle' : 'arc' }[p.type]);
-      if (sel.length === 1) {
+      const ak = this.selAnchor, anc = ak >= 0 && (t.anchors || [])[ak];
+      if (anc) {
+        const st = this.tableSnap(), V = SlotTableView;
+        h += `<h3>A${ak + 1} Anchor <span class="hint">(${V.ANCHORS[anc.kind].label.toLowerCase()})</span></h3>
+          <span class="seg">${T.ANCHOR_KINDS.map(k => `<button data-akind="${k}" class="${anc.kind === k ? 'on' : ''}" title="${esc(V.ANCHORS[k].title)}">${V.ANCHORS[k].label}</button>`).join('')}</span>
+          <div class="grid">${[['x', 'Centre X'], ['y', 'Centre Y'], ['r', 'Radius']].map(([k, l]) => `<label for="ta_${k}">${l}</label><input id="ta_${k}" type="number" step="${st}" ${k === 'r' ? 'min="0.5"' : ''} data-ak="${k}" value="${anc[k]}">`).join('')}</div>
+          <p class="hint">${anc.kind === 'touch' ? 'The track must pass within the radius.' : anc.kind === 'encircle' ? 'The loop must go around the centre, keeping the whole circle clear.' : 'No track inside the circle.'}
+          ${anc.kind === 'avoid' ? 'Always applies.' : 'Applies when "Use the whole table" is Prefer or Require in the layout finder.'}</p>
+          <div class="btns"><button data-aact="dup" title="Copy it, placed alongside (Ctrl+D)">Duplicate</button><button data-aact="del" class="danger" title="Delete (Del)">Delete</button></div>`;
+      } else if (sel.length === 1) {
         const i = sel[0], p = t.parts[i];
         h += `<h3>${nm(i)} ${name(p)} <span class="hint">(${shape(p)})</span></h3>
           <span class="seg"><button data-op="add" class="${p.op !== 'cut' ? 'on' : ''}" title="This part adds table area">Section</button><button data-op="cut" class="${p.op === 'cut' ? 'on' : ''}" title="This part removes area (a hole or notch)">Cut-out</button></span>`;
@@ -491,7 +589,7 @@
           <div class="btns"><button data-act="dup">Duplicate</button><button data-act="del" class="danger">Delete</button></div>
           <p class="hint">Drag any of them to move them together; Shift-click to add or remove one.</p>`;
       } else {
-        h += `<h3>Table</h3><p class="hint">Click a part to edit it, or drag a shape from the bar above onto the table.</p>`;
+        h += `<h3>Table</h3><p class="hint">Click a part to edit it, or drag a shape from the bar above onto the table. Anchors mark spots the layout finder must touch, go around, or avoid.</p>`;
       }
       h += `<h3 style="margin-top:12px">Whole table</h3>
         <div class="kv"><span>Size</span><span>${r1(b.w)}" × ${r1(b.h)}" (${E.fmtFt(b.w)} × ${E.fmtFt(b.h)})</span></div>
@@ -499,12 +597,25 @@
         <div class="kv"><span>Parts</span><span>${n} section${n === 1 ? '' : 's'}${cuts ? `, ${cuts} cut-out${cuts === 1 ? '' : 's'}` : ''}</span></div>`;
       if (flags.loose.size) h += `<p class="bad">${[...flags.loose].map(nm).join(', ')} ${flags.loose.size === 1 ? "doesn't" : "don't"} touch the rest of the table.</p>`;
       if (flags.thin.size) h += `<p class="warn">${[...flags.thin].map(nm).join(', ')} ${flags.thin.size === 1 ? 'is' : 'are'} too thin to carry track.</p>`;
+      const nA = (t.anchors || []).length, use = this.tableUse();
+      if (nA) h += `<div class="kv"><span>Anchors</span><span>${T.ANCHOR_KINDS.map(k => [k, t.anchors.filter(a => a.kind === k).length]).filter(([, c]) => c).map(([k, c]) => `${c} ${k}`).join(', ')}</span></div>`;
+      if (use) {
+        const nt = use.model.targets.length;
+        h += `<div class="kv"><span>Finder targets</span><span>${nt ? `${nt} (${use.model.targets.map(x => x.kind === 'section' ? x.label.replace('section ', '') : 'A' + (x.anchor + 1)).join(', ')})` : 'none'}</span></div>`;
+        for (const note of use.model.notes) h += `<p class="warn">${esc(note[0].toUpperCase() + note.slice(1))}.</p>`;
+        if (nt && use.meas && !use.meas.all) h += `<p class="warn">Your layout misses ${esc(use.meas.missed.map(x => x.label).join(', '))}.</p>`;
+      }
       if (pieces) h += off ? `<p class="warn">${off} track piece${off === 1 ? ' is' : 's are'} now off the table (shown in the 2D view).</p>`
         : `<p class="ok" style="margin:6px 0 0">Your track still fits.</p>`;
       box.innerHTML = h;
       box.querySelectorAll('input[data-k]').forEach(inp => inp.addEventListener('change', () => {
         this.setPart(sel[0], inp.dataset.k, parseFloat(inp.value)); inp.blur(); this.renderTableProps();
       }));
+      box.querySelectorAll('input[data-ak]').forEach(inp => inp.addEventListener('change', () => {
+        this.setAnchor(ak, inp.dataset.ak, parseFloat(inp.value)); inp.blur(); this.renderTableProps();
+      }));
+      box.querySelectorAll('button[data-akind]').forEach(btn => btn.onclick = () => this.setAnchor(ak, 'kind', btn.dataset.akind));
+      box.querySelectorAll('button[data-aact]').forEach(btn => btn.onclick = () => (btn.dataset.aact === 'dup' ? this.duplicateAnchor(ak) : this.removeAnchor(ak)));
       box.querySelectorAll('input[data-pt]').forEach(inp => inp.addEventListener('change', () => {
         this.setPoint(sel[0], +inp.dataset.pt, +inp.dataset.ax, parseFloat(inp.value)); inp.blur(); this.renderTableProps();
       }));
@@ -703,7 +814,7 @@
       this.view = mode; this.is3d = mode === '3d';
       this.tableEdit = mode === 'table';
       if (this.tableEdit) { this.state.selected = -1; this.pickingTerm = false; this.syncTermUI(); }
-      else this.selParts = [];
+      else { this.selParts = []; this.selAnchor = -1; }
       document.body.classList.toggle('mode-table', this.tableEdit);
       $('canvas').style.display = this.is3d ? 'none' : '';
       $('v3dBar').hidden = !this.is3d; $('hint3d').hidden = !this.is3d;
@@ -917,6 +1028,7 @@
       if (!n) return out;
       if (!result.closed) out.push(['warn', `Track is open: ${result.gap.toFixed(1)}" gap, ${Math.abs(result.headingErr).toFixed(0)}° off`]);
       if (analysis.off.size) out.push(['bad', `${analysis.off.size} piece(s) hang off the table`]);
+      if (analysis.blocked && analysis.blocked.size) out.push(['bad', `${analysis.blocked.size} piece(s) run into an avoid or encircle anchor's circle`]);
       if (analysis.overlap.size) out.push(['bad', `${analysis.overlap.size} pieces overlap (cross only at a crossover or with ${this.state.settings.clearance}" clearance)`]);
       if (analysis.steep.size) out.push(['bad', `${analysis.steep.size} piece(s) steeper than ${this.state.settings.maxGrade}%`]);
       if (analysis.unsupported.size) out.push(['bad', `${analysis.unsupportedAt.length} raised spot(s) can't be supported: no clear place for a pier (even diagonal) within reach, and no room for a straddling support. Marked ✕ on the plan.`]);
@@ -960,6 +1072,12 @@
         const nStr = analysis.piers.filter(p => p.kind === 'straddle').length, nDiag = analysis.piers.filter(p => p.rot).length;
         stat('Support piers', `${analysis.piers.length - nStr}${nDiag ? ` (${nDiag} diagonal)` : ''}${nStr ? ` + ${nStr} straddling` : ''}`);
         if (analysis.unsupported.size) stat('Supports', `${analysis.unsupportedAt.length} spot(s) unsupported`, 'bad');
+      }
+      const use = this.tableUse();
+      if (use && use.model.targets.length && n) {
+        const m = use.meas;
+        if (!m) stat('Table use', 'Close the loop to check', 'warn');
+        else stat('Table use', m.all ? `Whole table ✓ (${m.total} target${m.total > 1 ? 's' : ''})` : `${m.met.length} of ${m.total}: misses ${m.missed.map(x => x.label).join(', ')}`, m.all ? 'ok' : 'warn');
       }
       const short = this.state.inventory.some(d => (this.computed.used[d.id] || 0) > d.owned) ||
         Object.keys(result.virtualDefs || {}).some(id => this.computed.used[id]);
@@ -1119,6 +1237,7 @@
         maxBridges: this.clampBridges(),
         maxGrade: this.state.settings.maxGrade,
         clearance: this.state.settings.clearance,
+        coverage: $('gCover').value,
       }, {
         progress: p => {
           const bestTxt = !p.best ? '' : p.goal === 'count' ? ` · best ${p.best} pieces` : ` · best ${E.fmtFt(Math.round(p.best))}`;
@@ -1133,9 +1252,11 @@
           // Variety: keep figure-8s and bridged layouts visible by showing the longest of each kind.
           // Maximize: the generator already returns the near-best layouts, best first.
           let shown = r.results.slice(0, 40);
+          const cv = r.coverage || { mode: 'off', targets: [], notes: [] }, covOn = cv.mode !== 'off' && cv.targets.length > 0;
+          const met = x => (x.cover ? x.cover.met : 0);
           if (goal === 'any') {
             const e = eights.slice(0, 12), b = bridged.slice(0, 12);
-            shown = e.concat(b, loops.slice(0, 40 - e.length - b.length)).sort((x, y) => y.length - x.length);
+            shown = e.concat(b, loops.slice(0, 40 - e.length - b.length)).sort((x, y) => (covOn ? met(y) - met(x) : 0) || y.length - x.length);
           }
           const what = goal === 'count' ? ` with the most pieces (best ${r.best}${lanes > 2 ? ' per track' : ''}, showing those within 2)`
             : goal === 'length' ? ` with the longest track (best ${E.fmtFt(Math.round(r.best))}, showing those within 5%)` : '';
@@ -1145,6 +1266,13 @@
             : `No closed layouts found${minP ? ` with at least ${minP} pieces` : ''}. Try a lower minimum, a bigger table, a longer search, or unchecking the terminal requirement.` +
               (this.terminalTarget() && $('gTerm').checked ? ' A terminal close to a corner or another edge leaves little room: try a larger "within" distance or another spot.' : '');
           if (goal !== 'any' && r.results.length) msg += ' Longer searches usually find bigger layouts.';
+          if (covOn) {
+            const full = r.results.filter(x => x.cover && !x.cover.missed.length).length;
+            if (cv.mode === 'prefer' && r.results.length) msg += ` ${full} of them use the whole table (${cv.targets.length} target${cv.targets.length > 1 ? 's' : ''}); those are listed first.`;
+            if (cv.mode === 'require' && r.results.length) msg += ` All of them use the whole table (${cv.targets.length} target${cv.targets.length > 1 ? 's' : ''}).`;
+            if (cv.mode === 'require' && !r.results.length) msg += ' None used the whole table: try a longer search, more track or a higher maximum, or "Prefer" to see the nearest misses.';
+          }
+          if (cv.notes.length) msg += ' Note: ' + cv.notes.join('; ') + '.';
           if (lanes > 2) msg += ` Planned for ${lanes / 2} parallel tracks; figure-8s are skipped with more than 2 lanes.`;
           if (goal === 'any' && allowX && hasX && eights.length < 3) {
             msg += ' Few figure-8s: with 9" crossovers, figure-8s usually need a 4.5" length offset that 3"/6"/9"/15" straights can\'t make. Try a longer search, more 1/8 curves, or a custom piece that matches your track.';
@@ -1171,7 +1299,9 @@
         meta.className = 'meta';
         meta.innerHTML = `${r.count - (r.crossovers || 0)} pieces${lanes > 2 ? ` × ${lanes / 2} tracks` : ''} · ${E.fmtFt(Math.round(r.length))}` +
           (r.crossovers ? ' · <span class="tag">figure-8</span>' : '') +
-          (r.bridges ? ` · <span class="tag">${r.bridges > 1 ? r.bridges + ' bridges' : 'bridge'}</span>` : '');
+          (r.bridges ? ` · <span class="tag">${r.bridges > 1 ? r.bridges + ' bridges' : 'bridge'}</span>` : '') +
+          (r.cover && r.cover.total ? (r.cover.missed.length ? ` · <span class="tag miss" title="${esc('Misses ' + r.cover.missed.join(', '))}">misses ${r.cover.missed.length}</span>`
+            : ' · <span class="tag full">whole table</span>') : '');
         div.appendChild(meta);
         div.title = 'Load this layout';
         div.addEventListener('click', () => this.loadPieces(r.pieces, r.start));
@@ -1280,7 +1410,7 @@
         length: 'Uses as much track length as it can; shorter layouts are skipped as longer ones turn up.',
       };
       // Remember the generator options between visits.
-      const gIds = ['gGoal', 'gTime', 'gMin', 'gMax', 'gTerm', 'gCross', 'gBridges', 'gTermAt', 'gTermWithin', 'gTermPoint', 'gTermEdge'];
+      const gIds = ['gGoal', 'gTime', 'gMin', 'gMax', 'gTerm', 'gCross', 'gBridges', 'gTermAt', 'gTermWithin', 'gTermPoint', 'gTermEdge', 'gCover'];
       try {
         const g = JSON.parse(localStorage.getItem('slotcar-designer-gen') || '{}');
         for (const id of gIds) if (id in g) { if ($(id).type === 'checkbox') $(id).checked = g[id]; else $(id).value = g[id]; }
@@ -1315,7 +1445,12 @@
           if (this.editor.tool.onKey(e)) { e.preventDefault(); return; }
           const sel = this.selParts, k = e.key, step = this.tableSnap() * (e.shiftKey ? 6 : 1);
           const nudge = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[k];
-          if (k === 'Delete' || k === 'Backspace') this.removeParts(sel);
+          const ak = this.selAnchor;
+          if (ak >= 0 && (k === 'Delete' || k === 'Backspace')) this.removeAnchor(ak);
+          else if (ak >= 0 && nudge) this.nudgeAnchor(ak, ...nudge);
+          else if (ak >= 0 && (e.ctrlKey || e.metaKey) && k.toLowerCase() === 'd') this.duplicateAnchor(ak);
+          else if (ak >= 0 && k === 'Escape') this.selectAnchor(-1);
+          else if (k === 'Delete' || k === 'Backspace') this.removeParts(sel);
           else if (nudge && sel.length) this.nudgeParts(sel, ...nudge);
           else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'd') this.duplicateParts(sel);
           else if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'a') this.setPartSelection(this.state.table.parts.map((_, i) => i));

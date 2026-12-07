@@ -34,6 +34,7 @@ libraries (Three.js for the 3D view, polygon-clipping for table outlines).
 | **Checks** | Loop closure, table fit (including inside corners), overlaps, grades, crossover pairing and levelness, inventory shortfalls, missing or too-tight outer-track curves, terminal count. |
 | **Elevation** | Per-joint heights, "Make bridge here" with ramps at the max grade, flatten, clearance checks. |
 | **Supports** | Piers at raised joints, turned diagonally or slid along the track to keep clear of lower track; skipped when neighbours are close; straddling supports when needed; 12" maximum unsupported span. Unsupportable spots are marked and flagged. |
+| **Table use** | Anchors (touch, encircle, avoid) placed in the Table view. The finder can prefer or require layouts that reach every section and anchor; the status panel and 2D view show what a layout misses. |
 | **Layout finder** | Randomized depth-first search with restarts, a closing-tail lookup table, figure-8s through crossovers, bridged loops (up to one bridge per table section), goals (Variety, Most pieces, Longest track) with an adaptive near-best filter and a "grow" phase, min and max pieces, a terminal-placement option (a side, a picked edge or a picked point), one terminal per lane pair, start headings along rotated table edges. |
 | **3D view** | Orbit, pan and zoom, plus a ride-along camera on any lane. Bridges, piers and straddling supports at true height with shadows. |
 | **Output** | Lane lengths, printable diagram with a numbered build order and parts list (including piers and straddling supports to build), save and load in the browser, export and import as JSON. |
@@ -46,6 +47,7 @@ libraries (Three.js for the 3D view, polygon-clipping for table outlines).
 | `js/tableview.js` | The Table view's canvas tool: palette drops, polygon drawing, selection, handles, snapping. |
 | `js/geometry.js` | Piece geometry, layout computation (`computeLayout`, `computeAll` for lanes), crossover pairing, analysis, support planning. |
 | `js/catalog.js` | Default Tyco inventory. |
+| `js/coverage.js` | Table coverage model: usable 1" cells, section and anchor targets, walking-distance fields, `measure` for a closed layout. |
 | `js/generator.js` | The layout search. |
 | `js/editor.js` | 2D canvas drawing and mouse handling. |
 | `js/view3d.js` | The Three.js scene and cameras. |
@@ -132,6 +134,12 @@ Each step below was a user request; the commit is in brackets.
     terminal edge picking, start headings along rotated edges and file version 2
     (this commit). Details and measurements in
     [TABLE-BUILDER-DESIGN.md](TABLE-BUILDER-DESIGN.md).
+17. **Using the whole table** [`e9a71d6` design, then this commit]. Layouts often
+    ignored extra table sections (0% of U-table layouts used all three). New
+    anchors (touch, encircle, avoid) in the Table view, and a finder option "Use
+    the whole table: Prefer / Require / Off" that steers the search with walking-
+    distance fields. Measured results are in
+    [TABLE-COVERAGE-DESIGN.md](TABLE-COVERAGE-DESIGN.md). File version 3.
 
 ### Questions answered along the way (no code change)
 
@@ -170,6 +178,9 @@ Each step below was a user request; the commit is in brackets.
 - Table builder follow-ups: seams in 3D, edge snapping for rotated parts.
 - Editing in 3D, or a split 2D and 3D view.
 - Move the test scripts into the repo as an automated suite.
+- "Use the whole table" on a U table with the stock inventory rarely finds a
+  layout under Require (a few per minute at best); a smarter route planner
+  (visit order, then fill in track) could help.
 - **More track pieces** (lane changer, banked curves, lap counter): research started,
   see [TRACK-PIECE-RESEARCH.md](TRACK-PIECE-RESEARCH.md). It is incomplete: the primary
   sources could not be read.

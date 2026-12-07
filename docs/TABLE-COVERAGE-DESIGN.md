@@ -1,6 +1,6 @@
 # Design note: using the whole table (sections and anchors)
 
-Status: agreed 7 Dec 2026, being built. Related:
+Status: agreed and built 7 Dec 2026. Related:
 [TABLE-BUILDER-DESIGN.md](TABLE-BUILDER-DESIGN.md), [PROJECT-HISTORY.md](PROJECT-HISTORY.md).
 
 ## Problem
@@ -99,6 +99,25 @@ Everything works on a coverage model built once per table, track count and searc
 2. Finder: masks, Require pruning, steering, starts, feasibility, result tags.
 3. UI: finder option, status rows, 2D drawing, anchors in the Table view.
 4. Docs, commit, publish.
+
+## Results
+
+Six-second searches, default inventory, 2 lanes, no terminal placement; "full"
+means the layout reaches every section:
+
+| Table | Off: found / full | Prefer: found / full (full in top 10) | Require: found (all full) |
+|---|---|---|---|
+| L | 105 / 0 | 106 / 18 (10) | 25 |
+| T | 68 / 2 | 83 / 19 (10) | 53 |
+| U | 86 / 0 | 81 / 0 | 0 to 2 |
+
+No layout from any mode broke a fit, overlap or anchor rule. Tuning that
+mattered: steering by walking distance back to the start (not straight-line, which
+pointed across the U's gap), a penalty for pieces that end at right angles to the
+way to go (greedy steering made spirals), and giving up on a guided restart after
+1,500 search steps instead of 4,000. With a larger inventory (12" and 15" curves
+added, three times the straights) Require finds about 5 U layouts in 6 s. Touch
+anchors on a rectangle: 24 layouts for one, 5 for two plus an avoid.
 
 ## Risks
 

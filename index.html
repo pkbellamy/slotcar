@@ -94,7 +94,7 @@
       <p class="hint footer-hint" id="hint3d" hidden>3D view (view only) · <b>Orbit:</b> drag to rotate · right-drag or Shift-drag to pan · scroll to zoom ·
         <b>Ride:</b> drag to look around · double-click to look ahead · scroll to change speed · switch back to 2D to edit</p>
       <p class="hint footer-hint" id="hintTable" hidden><b>Table view:</b> drag a shape from the bar onto the table (or click it) · <b>Polygon…</b>: click each corner, double-click to finish ·
-        click a part to select it (Shift adds more) · drag to move · yellow handles: <b>■</b> resize, <b>◯</b> rotate (15° steps), <b>◆</b> corner or circle radius, polygon points (double-click removes, drag <b>+</b> to add) ·
+        click a part to select it (Shift adds more) · drag to move · yellow handles: <b>■</b> resize, <b>◯</b> rotate (15° steps), <b>◆</b> corner or circle radius, polygon points (double-click removes, drag <b>+</b> to add) · <b>Touch / Encircle / Avoid</b> anchors: drag to move, <b>◆</b> sets the radius ·
         snaps to the grid and other parts, <kbd>Alt</kbd> for free · <kbd>←</kbd><kbd>↑</kbd><kbd>→</kbd><kbd>↓</kbd> nudge · <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicate · <kbd>Del</kbd> delete · your track shows faintly</p>
       <p class="hint footer-hint" id="hint2d">Click a piece to select it · drag track to move the layout · drag empty space to pan · scroll to zoom ·
         <kbd>Del</kbd> remove · <kbd>F</kbd> flip curve · <kbd>←</kbd><kbd>→</kbd> select prev/next · <kbd>Esc</kbd> deselect (add at end) · <kbd>PgUp</kbd><kbd>PgDn</kbd> raise/lower joint</p>
@@ -147,6 +147,15 @@
           <label id="gBridgesLabel" title="Layouts may pass over themselves on a bridge: at most one per table section">Max bridges <input id="gBridges" type="number" min="0" max="1" value="0"></label>
           <span class="hint" id="gBridgesHint"></span>
         </div>
+        <div class="row">
+          <label title="Table sections (reach at least halfway into each) and touch/encircle anchors. Prefer lists layouts that use more of the table first; Require keeps only layouts that use all of it">Use the whole table
+            <select id="gCover">
+              <option value="prefer">Prefer</option>
+              <option value="require">Require</option>
+              <option value="off">Off</option>
+            </select>
+          </label>
+        </div>
         <p class="hint" id="gGoalHint"></p>
         <label class="check"><input id="gTerm" type="checkbox" checked> Must include a terminal track <span class="hint">(one per pair of lanes)</span></label>
         <div class="row" id="gTermAtRow">
@@ -181,6 +190,7 @@
   <script src="js/vendor/polygon-clipping.min.js"></script>
   <script src="js/table.js"></script>
   <script src="js/geometry.js"></script>
+  <script src="js/coverage.js"></script>
   <script src="js/catalog.js"></script>
   <script src="js/generator.js"></script>
   <script src="js/tableview.js"></script>

@@ -1,6 +1,6 @@
 # Design note: using the whole table (sections and anchors)
 
-Status: agreed and built 7 Dec 2026; U-table follow-up being built (see below). Related:
+Status: agreed and built 7 Dec 2026, including the U-table follow-up (see below). Related:
 [TABLE-BUILDER-DESIGN.md](TABLE-BUILDER-DESIGN.md), [PROJECT-HISTORY.md](PROJECT-HISTORY.md).
 
 ## Problem
@@ -147,6 +147,28 @@ pieces (and how many) would do it. Any shape that reaches every section counts.
 
 Done when the advisor gives a concrete list for the U with the stock pieces, and
 route plus reroute raise the Require count on U, L and T (measured as above).
+
+### Follow-up results
+
+- **Rerouting is what made the difference.** Under Require, near misses used to
+  be thrown away the moment the loop closed; now they are recorded, kept as a
+  pool of up to 80, and about half the guided restarts reroute one. Average
+  Require layouts per 6 s run (4 runs in parallel): L 12 → 112 to 140, T 35 → 166
+  to 250. Two touch anchors plus an avoid on a rectangle: 5 → 47. Prefer finds
+  two to three times more whole-table layouts on L and T.
+- **The route plan is about neutral** on these tables (two or three targets, where
+  nearest-first already gives the best order). It stays for tables with several
+  anchors. A tour and its reverse tie, so it starts with the nearer target.
+- **The U is limited by the piece count, not the pieces.** With the stock
+  inventory and a 24-piece limit, Require finds 0 to 30 U layouts in 8 s (a single
+  run often finds 0). With a 40-piece limit it finds 50 or more. So the advisor
+  first tries a higher piece limit with the pieces you own ("Your pieces can do
+  it: set Max pieces to at least 26", with a button that sets it), and only then
+  more pieces ("add 4× Straight 15", 1× Straight 3"").
+- In Prefer, a rerouted loop must keep what it met and reach its target, so a
+  reroute never produces a worse loop.
+- Check runs: no layout from any mode broke a fit, overlap, anchor or terminal
+  rule (L, T with 4 lanes, U, with the terminal on the bottom edge).
 
 ## Risks
 

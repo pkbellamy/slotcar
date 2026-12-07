@@ -1224,7 +1224,7 @@
       let minP = Math.max(0, parseInt($('gMin').value, 10) || 0), maxP = Math.max(2, parseInt($('gMax').value, 10) || 24);
       if (minP > maxP) { minP = maxP; $('gMin').value = minP; }
       const hasX = inventory.some(d => d.kind === 'crossover' && d.owned > 0);
-      this.gen = SlotGen.generate({
+      const gopts = {
         inventory, table,
         maxPieces: maxP,
         minPieces: minP,
@@ -1238,7 +1238,8 @@
         maxGrade: this.state.settings.maxGrade,
         clearance: this.state.settings.clearance,
         coverage: $('gCover').value,
-      }, {
+      };
+      this.gen = SlotGen.generate(gopts, {
         progress: p => {
           const bestTxt = !p.best ? '' : p.goal === 'count' ? ` · best ${p.best} pieces` : ` · best ${E.fmtFt(Math.round(p.best))}`;
           prog.textContent = `${p.growing ? 'Growing the best layouts' : 'Searching'}… ${p.found} layouts found${bestTxt} (${(p.elapsed / 1000).toFixed(1)} s)`;
@@ -1246,7 +1247,11 @@
         done: r => {
           this.gen = null;
           btn.textContent = 'Find layouts';
-          if (r.error) { prog.textContent = r.error; return; }
+          if (r.error) {
+            prog.textContent = r.error;
+            if (r.coverageShort) this.adviseCoverage(gopts, r.error);
+            return;
+          }
           const eights = r.results.filter(x => x.crossovers), bridged = r.results.filter(x => !x.crossovers && x.bridges);
           const loops = r.results.filter(x => !x.crossovers && !x.bridges);
           // Variety: keep figure-8s and bridged layouts visible by showing the longest of each kind.
@@ -1265,22 +1270,90 @@
               `Click one to load it (undo restores your layout).`
             : `No closed layouts found${minP ? ` with at least ${minP} pieces` : ''}. Try a lower minimum, a bigger table, a longer search, or unchecking the terminal requirement.` +
               (this.terminalTarget() && $('gTerm').checked ? ' A terminal close to a corner or another edge leaves little room: try a larger "within" distance or another spot.' : '');
+          const noneWhole = covOn && cv.mode === 'require' && !r.results.length;
+          if (noneWhole) msg = 'No layout in this search used the whole table.';
           if (goal !== 'any' && r.results.length) msg += ' Longer searches usually find bigger layouts.';
           if (covOn) {
             const full = r.results.filter(x => x.cover && !x.cover.missed.length).length;
             if (cv.mode === 'prefer' && r.results.length) msg += ` ${full} of them use the whole table (${cv.targets.length} target${cv.targets.length > 1 ? 's' : ''}); those are listed first.`;
             if (cv.mode === 'require' && r.results.length) msg += ` All of them use the whole table (${cv.targets.length} target${cv.targets.length > 1 ? 's' : ''}).`;
-            if (cv.mode === 'require' && !r.results.length) msg += ' None used the whole table: try a longer search, more track or a higher maximum, or "Prefer" to see the nearest misses.';
           }
           if (cv.notes.length) msg += ' Note: ' + cv.notes.join('; ') + '.';
           if (lanes > 2) msg += ` Planned for ${lanes / 2} parallel tracks; figure-8s are skipped with more than 2 lanes.`;
-          if (goal === 'any' && allowX && hasX && eights.length < 3) {
+          if (goal === 'any' && allowX && hasX && eights.length < 3 && !noneWhole) {
             msg += ' Few figure-8s: with 9" crossovers, figure-8s usually need a 4.5" length offset that 3"/6"/9"/15" straights can\'t make. Try a longer search, more 1/8 curves, or a custom piece that matches your track.';
           }
           prog.textContent = msg;
           this.showResults(shown, inventory, table, lanes);
+          if (noneWhole) this.adviseCoverage(gopts, msg);
         },
       });
+    },
+
+    // Require found nothing: search again with a higher piece limit, then with more
+    // pieces, and say what it would take to use the whole table
+    // (docs/TABLE-COVERAGE-DESIGN.md, parts advisor).
+    adviseCoverage(gopts, before) {
+      const btn = $('gRun'), prog = $('gProgress');
+      const owned = Object.fromEntries(gopts.inventory.map(d => [d.id, d.owned]));
+      const totalOwned = gopts.inventory.reduce((a, d) => a + d.owned, 0);
+      const K = gopts.lanes / 2, time = Math.max(4, gopts.timeLimit * 0.6);
+      const plain = d => (d.kind === 'straight' && !d.terminal) || d.kind === 'curve';
+      const stages = [];
+      // 1. Your pieces, with a higher limit on how many a layout may use.
+      if (gopts.maxPieces * K < totalOwned) stages.push({ label: 'a higher piece limit', inventory: gopts.inventory, maxPieces: Math.floor(totalOwned / K) });
+      // 2. More of each straight and curve you have (three times, at least 4).
+      stages.push({
+        label: 'more pieces',
+        inventory: gopts.inventory.map(d => (plain(d) ? { ...d, owned: Math.max(3 * d.owned, 4) } : { ...d })),
+        maxPieces: Math.round(Math.max(gopts.maxPieces, totalOwned / K) * 1.75),
+      });
+      const names = Object.fromEntries(gopts.inventory.map(d => [d.id, d.name]));
+      const run = k => {
+        const st = stages[k];
+        if (!st) {
+          this.gen = null; btn.textContent = 'Find layouts';
+          prog.textContent = `${before} Even with three times the straights and curves, no layout in this search used the whole table. ` +
+            'Try a longer search, or check the table: a section track can barely get into, or anchors far apart, can make it impossible.';
+          return;
+        }
+        btn.textContent = 'Stop';
+        prog.textContent = `${before} Checking what it would take (${st.label})…`;
+        let stopped = false;
+        const h = SlotGen.generate({ ...gopts, inventory: st.inventory, maxPieces: st.maxPieces, minPieces: 0, timeLimit: time }, {
+          progress: p => { prog.textContent = `${before} Checking what it would take (${st.label})… ${p.found} found (${(p.elapsed / 1000).toFixed(1)} s)`; },
+          done: r => {
+            const full = (r.results || []).filter(x => x.cover && !x.cover.missed.length);
+            if (!full.length && stopped) { this.gen = null; btn.textContent = 'Find layouts'; prog.textContent = `${before} Stopped.`; return; }
+            if (!full.length) { run(k + 1); return; }
+            const byId = Object.fromEntries(st.inventory.map(d => [d.id, d]));
+            for (const x of full) {
+              const used = G.computeAll({ start: x.start, pieces: x.pieces }, byId, gopts.lanes).used;
+              x.buy = Object.entries(used).map(([id, u]) => [id, u - (owned[id] || 0)]).filter(([, n]) => n > 0);
+              x.buyN = x.buy.reduce((a, [, n]) => a + n, 0);
+            }
+            full.sort((a, b) => a.buyN - b.buyN || (a.count - a.crossovers) - (b.count - b.crossovers));
+            const bestX = full[0], need = bestX.count - (bestX.crossovers || 0);
+            const limit = need > gopts.maxPieces ? ` set Max pieces to at least ${need}${K > 1 ? ' (per track)' : ''}` : '';
+            let adv;
+            if (!bestX.buyN) adv = `Your pieces can do it:${limit}.`;
+            else adv = `To use the whole table, add ${bestX.buy.map(([id, n]) => `${n}× ${names[id] || id}`).join(', ')}${limit ? ', and' + limit : ''}.`;
+            this.gen = null; btn.textContent = 'Find layouts';
+            prog.textContent = `${before} ${adv} Layouts that would work are shown below, fewest extra pieces first` +
+              (bestX.buyN ? '; loading one lists what to buy in the status panel.' : '.');
+            if (need > gopts.maxPieces) {
+              const set = document.createElement('button');
+              set.textContent = `Set Max pieces to ${need}`; set.className = 'link-btn';
+              set.onclick = () => { $('gMax').value = need; $('gMax').dispatchEvent(new Event('change')); set.remove(); };
+              prog.append(' ', set);
+            }
+            $('gResults').innerHTML = '';
+            this.showResults(full.slice(0, 24), st.inventory, gopts.table, gopts.lanes);
+          },
+        });
+        this.gen = { cancel() { stopped = true; h.cancel(); } };
+      };
+      run(0);
     },
 
     showResults(results, inventory, table, lanes) {
@@ -1300,7 +1373,8 @@
         meta.innerHTML = `${r.count - (r.crossovers || 0)} pieces${lanes > 2 ? ` × ${lanes / 2} tracks` : ''} · ${E.fmtFt(Math.round(r.length))}` +
           (r.crossovers ? ' · <span class="tag">figure-8</span>' : '') +
           (r.bridges ? ` · <span class="tag">${r.bridges > 1 ? r.bridges + ' bridges' : 'bridge'}</span>` : '') +
-          (r.cover && r.cover.total ? (r.cover.missed.length ? ` · <span class="tag miss" title="${esc('Misses ' + r.cover.missed.join(', '))}">misses ${r.cover.missed.length}</span>`
+          (r.buy ? (r.buyN ? ` · <span class="tag miss" title="${esc('Buy ' + r.buy.map(([id, n]) => `${n}× ${byId[id] ? byId[id].name : id}`).join(', '))}">needs ${r.buyN} more</span>` : ' · <span class="tag full">your pieces</span>') : '') +
+          (r.cover && r.cover.total && !r.buy ? (r.cover.missed.length ? ` · <span class="tag miss" title="${esc('Misses ' + r.cover.missed.join(', '))}">misses ${r.cover.missed.length}</span>`
             : ' · <span class="tag full">whole table</span>') : '');
         div.appendChild(meta);
         div.title = 'Load this layout';

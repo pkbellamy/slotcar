@@ -129,7 +129,7 @@
       }
       return false;
     }
-    const fail = msg => { setTimeout(() => cb.done({ results: [], error: msg }), 0); return { cancel() {} }; };
+    const fail = (msg, extra) => { setTimeout(() => cb.done({ results: [], error: msg, ...extra }), 0); return { cancel() {} }; };
 
     const termIdx = defs.findIndex(d => d.terminal);
     if (opts.requireTerminal && termIdx < 0) return fail('No terminal track piece in the inventory.');
@@ -325,14 +325,14 @@
     const reachTargets = covOn ? cover.targets.filter(t => t.goal) : [];
     const encTargets = covOn ? cover.targets.filter(t => t.kind === 'encircle') : [];
     const vis = new Uint32Array(maxPieces + 3);   // targets reached, per search depth
-    let guided = false, homeField = null;
+    let guided = false, homeField = null, plan = [];
     const covNotes = cover ? cover.notes.slice() : [];
     if (covOn && cover.minLoop) {
       const budget = cap(byLen, lens, maxPieces);
       if (cover.minLoop * 0.9 > budget) {
         const msg = `Reaching every part of the table needs at least about ${Math.round(cover.minLoop)}" (${(cover.minLoop / 12).toFixed(1)} ft) of track; ` +
           `the pieces allowed (max ${maxPieces}) give at most ${Math.round(budget)}". Add track, raise the maximum pieces, or drop a section or anchor.`;
-        if (mustAll) return fail(msg);
+        if (mustAll) return fail(msg, { coverageShort: true });
         covNotes.push(msg);
       }
     }
@@ -378,7 +378,9 @@
         let v = Infinity, field = null;
         if (c >= 0) {
           if (unmet) {
-            for (const t of reachTargets) if ((unmet & t.bit) && t.dist[c] < v) { v = t.dist[c]; field = t.dist; }
+            // The next target on the planned route not yet reached.
+            const t = plan.find(q => unmet & q.bit);
+            if (t) { v = t.dist[c]; field = t.dist; }
           } else if (homeField) { v = homeField[c]; field = homeField; }
         }
         if (!field) v = unmet ? 1e6 : Math.hypot(ex, ey);
@@ -475,6 +477,7 @@
       if (cover && cover.targets.length) {
         const placed = ev ? ev.res.base.placed : G.computeLayout({ start, pieces: s.map(m => ({ defId: defs[m.i].id, dir: m.dir })) }, byId).placed;
         cov = coverageOf(placed);
+        if (!cov.all && mode === 'loop' && !pairs && REACH) addNear(s, start, cov);
         if (mustAll && !cov.all) return;
       }
       // Raise the best only for a layout that passed every check and was stored;
@@ -525,7 +528,10 @@
       const final = mode !== 'x' || phase[d] === 1;
       const dist0 = Math.hypot(nx, ny);
       const closes = final && dist0 < POS_TOL && targets[0].turns.some(t => Math.abs(nt - t) < 0.5);
-      if (closes && mustAll && (m & REACH) !== REACH) return 0;
+      // (A closing loop that misses a target is still recorded under Require: it is
+      // kept only as a near miss to reroute.) A rerouted loop must keep what it met
+      // and reach the target it was rerouted for.
+      if (closes && seedNeed && !mustAll && (m & seedNeed) !== seedNeed) return 0;
 
       if (!closes) {
         // Must still be able to reach a target pose with a matching total turn.
@@ -541,7 +547,7 @@
         if (!ok) return 0;
         // Require: the pieces left must be able to reach every missing target and
         // get back to the start (walking distances, with a little slack for the grid).
-        const unmet = mustAll ? REACH & ~m : 0;
+        const unmet = (mustAll ? REACH : seedNeed) & ~m;
         if (unmet) {
           if (partner < 0) take(mv);
           const lenCap = cap(byLen, lens, maxChain - d - 1);
@@ -707,19 +713,91 @@
       return false;
     }
 
+    // ---- Rerouting near misses (docs/TABLE-COVERAGE-DESIGN.md, follow-up) ----------
+    // Closed layouts that pass every check but miss a target. A seeded restart keeps
+    // such a loop in place except a run of pieces next to a missed target, and
+    // searches a new path for the gap, steered through that target.
+    const near = new Map(), NEAR_MAX = 80, SEED_P = 0.5;
+    const moveAt = new Map();
+    function addNear(s, start, cov) {
+      const key = shapeKey(s, defs);
+      if (near.has(key) || !cov.missed.some(t => t.goal)) return;
+      if (near.size >= NEAR_MAX) {
+        // Drop one of the least complete.
+        let worst = null;
+        for (const [k, e] of near) if (!worst || e.met < worst[1].met) worst = [k, e];
+        if (worst[1].met > cov.met.length) return;
+        near.delete(worst[0]);
+      }
+      near.set(key, { seq: s.slice(), start: { ...start }, met: cov.met.length, mask: cov.mask, missed: cov.missed.filter(t => t.goal) });
+    }
+    function seedRestart() {
+      if (!moveAt.size) moves.forEach((m, k) => moveAt.set(m.i + '|' + m.dir, k));
+      // Pick a near miss, favouring the more complete.
+      const list = [...near.values()];
+      let tot = 0;
+      for (const e of list) tot += (e.met + 1) ** 2;
+      let u = Math.random() * tot, e = list[0];
+      for (const x of list) { u -= (x.met + 1) ** 2; if (u <= 0) { e = x; break; } }
+      const n = e.seq.length, t = e.missed[(Math.random() * e.missed.length) | 0];
+      const placed = G.computeLayout({ start: e.start, pieces: e.seq.map(m => ({ defId: defs[m.i].id, dir: m.dir })) }, byId).placed;
+      if (placed.length !== n) return false;
+      // The piece closest (walking distance) to the missed target.
+      let c = 0, cd = Infinity;
+      placed.forEach((p, k) => {
+        const q = G.pointAt(p.pose, p.def, p.dir, 0.5, 0), d = cover.distAt(t, q.x, q.y);
+        if (d < cd) { cd = d; c = k; }
+      });
+      const w = Math.min(n - 3, 2 + ((Math.random() * 7) | 0));
+      if (w < 2) return false;
+      const a = (c - ((Math.random() * w) | 0) + n) % n;
+      const cut = new Set();
+      for (let k = 0; k < w; k++) cut.add((a + k) % n);
+      if (opts.requireTerminal && [...cut].some(k => e.seq[k].i === termIdx)) return false;
+      const b = (a + w) % n, p0 = placed[b].pose;
+      S.x = p0.x; S.y = p0.y; setHeading(p0.h);
+      mode = 'loop';
+      maxChain = maxPieces;
+      vis[0] = REACH ? cover.maskAt(S.x, S.y) : 0;
+      for (const q of reachTargets) q.home = cover.distAt(q, S.x, S.y);
+      homeField = cover.fieldFrom(S.x, S.y);
+      plan = [t];
+      seedNeed = (e.mask | t.bit) & REACH;
+      let d = 0;
+      for (let k = 0; k < n - w; k++) {
+        const m = e.seq[(b + k) % n], mi = moveAt.get(m.i + '|' + m.dir);
+        if (mi === undefined || place(d, moves[mi], -1) !== 2) return false;
+        orders[d] = []; idx[d] = 0; d++;
+      }
+      depth = d;
+      seeded++;
+      tryClosingTails(depth);
+      orders[depth] = orderAt(depth); idx[depth] = 0;
+      return true;
+    }
+    let seeded = 0, seedNeed = 0;
+
     function restart() {
       for (let i = 0; i < counts.length; i++) counts[i] = defs[i].owned;
       grid = new Map();
       px[0] = py[0] = ph[0] = turn[0] = sLen[0] = 0; sc[0] = 1;
       sx[0] = 0; sy[0] = 0; ss[0] = 0; sOwn[0] = -1; gridAdd(0);
       phase[0] = 0; crN[0] = 0;
-      restartNodes = 0; restarts++;
+      restartNodes = 0; restarts++; seedNeed = 0;
       mode = modeCycle[restarts % modeCycle.length];
       guided = covOn && (mustAll || Math.random() < 0.5);
+      // Some guided restarts reroute a near miss instead of starting afresh.
+      if (guided && near.size && Math.random() < SEED_P) {
+        if (seedRestart()) return;
+        seedNeed = 0; mode = modeCycle[restarts % modeCycle.length];
+        for (let i = 0; i < counts.length; i++) counts[i] = defs[i].owned;
+        grid = new Map(); gridAdd(0);
+      }
       if (!pickStart()) { depth = -1; return; }
       vis[0] = REACH ? cover.maskAt(S.x, S.y) : 0;
       for (const t of reachTargets) t.home = cover.distAt(t, S.x, S.y);
       homeField = guided ? cover.fieldFrom(S.x, S.y) : null;
+      plan = guided ? root.SlotCover.route(reachTargets.filter(t => !(vis[0] & t.bit) && isFinite(t.home))) : [];
       maxChain = maxPieces + (mode === 'x' ? 1 : 0);
       if (mode !== 'x') {
         orders[0] = opts.requireTerminal ? [moves.findIndex(m => m.i === termIdx)] : orderAt(0);
@@ -979,7 +1057,7 @@
       } else results.sort((a, b) => b.length - a.length || pc(a) - pc(b));
       // Prefer: layouts that use more of the table first (stable, so each group keeps its order).
       if (covOn) results.sort((a, b) => (b.cover ? b.cover.met : 0) - (a.cover ? a.cover.met : 0));
-      cb.done({ results, nodes, restarts, exhausted, best, goal, growSteps, maxBridges, elapsed: performance.now() - t0,
+      cb.done({ results, nodes, restarts, seeded, nearMisses: near.size, exhausted, best, goal, growSteps, maxBridges, elapsed: performance.now() - t0,
         coverage: cover && cover.targets.length ? { mode: covMode, targets: cover.targets.map(t => t.label), notes: covNotes } : { mode: covMode, targets: [], notes: covNotes } });
     }
 

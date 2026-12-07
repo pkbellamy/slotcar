@@ -144,10 +144,12 @@
     // that reaches them all).
     let minLoop = 0;
     const reach = targets.filter(t => t.goal);
+    for (const a of reach) a.to = new Map();
     for (const a of reach) for (const b of reach) {
       if (a === b) continue;
       let d = Infinity;
       for (const c of b.goal) d = Math.min(d, a.dist[c]);
+      a.to.set(b, d);
       if (isFinite(d)) minLoop = Math.max(minLoop, 2 * d);
       else notes.push(`${a.label} and ${b.label} aren't connected by any route track can take`);
     }
@@ -169,6 +171,41 @@
         return fields.get(c);
       },
     };
+  }
+
+  // Visiting order for `list` (reach targets) on a loop from and back to the point
+  // whose distance to each target is t.home: the shortest tour by walking distance
+  // between targets (every order up to 7 targets, nearest-next beyond).
+  function route(list) {
+    const n = list.length;
+    if (n <= 1) return list.slice();
+    const gap = (a, b) => (a.to && a.to.has(b) ? a.to.get(b) : Infinity);
+    if (n > 7) {
+      const out = [], left = new Set(list);
+      let cur = null;
+      while (left.size) {
+        let best = null, bd = Infinity;
+        for (const t of left) { const d = cur ? gap(cur, t) : t.home; if (d < bd || !best) { bd = d; best = t; } }
+        out.push(best); left.delete(best); cur = best;
+      }
+      return out;
+    }
+    let best = null, bl = Infinity;
+    const perm = (rest, path, len) => {
+      if (len >= bl + 1) return;
+      if (!rest.length) {
+        // A tour and its reverse are the same length: start with the nearer target.
+        const L = len + path[path.length - 1].home;
+        if (L < bl - 1 || (L < bl + 1 && best && path[0].home < best[0].home)) { bl = Math.min(bl, L); best = path.slice(); }
+        return;
+      }
+      for (let k = 0; k < rest.length; k++) {
+        const t = rest[k], d = path.length ? gap(path[path.length - 1], t) : t.home;
+        path.push(t); perm(rest.slice(0, k).concat(rest.slice(k + 1)), path, len + d); path.pop();
+      }
+    };
+    perm(list, [], 0);
+    return best || list.slice();
   }
 
   // Winding number of a closed polyline around (x, y).
@@ -203,5 +240,5 @@
     return pts;
   }
 
-  root.SlotCover = { build, measure, centreLine, winding, blockers, clearOf, CG };
+  root.SlotCover = { build, measure, route, centreLine, winding, blockers, clearOf, CG };
 })(typeof window !== 'undefined' ? window : globalThis);

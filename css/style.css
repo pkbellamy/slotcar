@@ -183,3 +183,4 @@ body.mode-table #toolbar .trk { display: none; }
 #tblProps .pts .del { background: none; border: none; color: #6c737c; padding: 0; }
 #tblProps .pts .del:hover:not(:disabled) { color: #ff8a80; }
 #tblProps label.check { font-size: 12px; }
+#gProgress .link-btn { margin-left: 4px; padding: 2px 8px; font-size: 12px; }

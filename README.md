@@ -91,7 +91,12 @@ the folder with any static server, e.g. `python3 -m http.server`.
   table first; Require keeps only layouts that use all of it, and says up front
   if the pieces allowed can't reach that far. Thumbnails are tagged "whole table"
   or "misses N"; the status panel's **Table use** row names what the current
-  layout misses, and those sections and anchors are outlined in orange.
+  layout misses, and those sections and anchors are outlined in orange. Near
+  misses are rerouted: the finder keeps most of such a loop and searches a new
+  path through the part it missed. When Require finds nothing, the finder works
+  out what it would take: first a higher Max pieces with the pieces you own (with
+  a button to set it), then which pieces to add and how many; the layouts it
+  found are shown, tagged "your pieces" or "needs N more".
 - **Save / load**: named saves in the browser (layout, table, settings), and
   JSON export/import of the whole project including inventory. Files carry a
   version (3 since table anchors, 2 since the table builder; older files load unchanged); importing

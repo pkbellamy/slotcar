@@ -140,6 +140,10 @@ Each step below was a user request; the commit is in brackets.
     the whole table: Prefer / Require / Off" that steers the search with walking-
     distance fields. Measured results are in
     [TABLE-COVERAGE-DESIGN.md](TABLE-COVERAGE-DESIGN.md). File version 3.
+18. **U tables and a parts advisor** [`eff7008` design, then this commit]. Route
+    plan, rerouting near misses (Require layouts on L and T up 5 to 10 times), and
+    an advisor that says what it would take when Require finds nothing. On the U
+    the limit turned out to be the 24-piece maximum, not the stock pieces.
 
 ### Questions answered along the way (no code change)
 
@@ -178,9 +182,6 @@ Each step below was a user request; the commit is in brackets.
 - Table builder follow-ups: seams in 3D, edge snapping for rotated parts.
 - Editing in 3D, or a split 2D and 3D view.
 - Move the test scripts into the repo as an automated suite.
-- "Use the whole table" on a U table with the stock inventory rarely finds a
-  layout under Require (a few per minute at best); a smarter route planner
-  (visit order, then fill in track) could help.
 - **More track pieces** (lane changer, banked curves, lap counter): research started,
   see [TRACK-PIECE-RESEARCH.md](TRACK-PIECE-RESEARCH.md). It is incomplete: the primary
   sources could not be read.

@@ -98,12 +98,14 @@ straights cannot make, so figure-8s are rarer with the default parts.
 
 ## Code layout
 
-- `js/table.js`: table shape (parts with a type and add/cut op; rectangles today,
-  ready for cut-outs, angled and curved parts)
+- `js/table.js`: table shape: parts (rectangles with optional rotation and rounded
+  corners, polygons, circles and sectors) that add or cut, compiled into one outline
+  for fit and edge checks
 - `js/geometry.js`: piece placement, sampling, closure/fit/overlap analysis
 - `js/catalog.js`: default Tyco inventory
 - `js/generator.js`: randomized DFS layout search (loops, figure-8s and bridged loops) with a closing-tail lookup table
 - `js/editor.js`: canvas rendering and mouse interaction
 - `js/view3d.js`: 3D view (orbit camera and ride-along) built with Three.js
 - `js/vendor/three.min.js`: Three.js r159 (MIT licence, see `js/vendor/three.LICENSE.txt`), bundled so the app works offline and from a file
+- `js/vendor/polygon-clipping.min.js`: polygon-clipping 0.15.7 (MIT licence, see `js/vendor/polygon-clipping.LICENSE.txt`), used to merge table parts
 - `js/app.js`: state, panels, undo, persistence

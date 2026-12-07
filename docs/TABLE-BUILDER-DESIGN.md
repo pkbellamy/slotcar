@@ -144,3 +144,24 @@ rectangle tables; that's the regression check before any UI work.
 2. What should the default snap be: a 1" grid with ½" optional, and rotation in 15° steps?
 3. Should the Table view show the current track faintly while editing, or hide it completely?
 4. Is the phase order right, or should a phase (for example rounded corners) come earlier?
+
+### Answers (agreed)
+
+1. Yes, bundle polygon-clipping.
+2. Default 1" snap, with ½" as an option. Rotation snaps to 15° steps; hold Alt for free rotation.
+3. Show the current track faintly while editing the table.
+4. The phase order is fine.
+
+## Progress
+
+- **Phase 1 (geometry core): done.** `js/table.js` compiles the parts into one
+  outline (union of adds minus union of cut-outs) with polygon-clipping, and
+  answers `contains`, `distanceToEdge`, `fitsTrack`, `edges` and `outline` from
+  it, using a segment grid and y-bands for speed. Part types: `rect` (optional
+  `angle` and corner radius `r`), `poly` and `circle` (optional sector). Checks
+  against the old code: identical results on every preset; on overlapping
+  rectangles the new code fixes inside corners the old code missed. The finder
+  takes about 0.1 s to build its fit map on a sheet and about 0.8 s on a complex
+  table (circle, rounded cut-out, rotated part). The 2D view, print and 3D view
+  draw the real outline, holes included. The table panel still lists only
+  rectangles until phase 2 replaces it.

@@ -8,12 +8,11 @@
   // seams between sections. `px` is the size of one screen pixel in inches.
   function drawTable(ctx, table, px, c) {
     ctx.save();
-    ctx.beginPath(); T.trace(ctx, table, 'add');
+    // The outline is the sections merged, minus cut-outs (holes fill with the background).
+    ctx.beginPath(); T.traceOutline(ctx, table);
     ctx.lineWidth = 4 * px; ctx.strokeStyle = c.edge; ctx.lineJoin = 'miter'; ctx.stroke();
-    ctx.fillStyle = c.fill; ctx.fill();
-    ctx.beginPath(); T.trace(ctx, table, 'cut');
-    ctx.fillStyle = c.bg; ctx.fill(); ctx.lineWidth = 2 * px; ctx.stroke();
-    ctx.beginPath(); T.trace(ctx, table, 'add'); ctx.clip();
+    ctx.fillStyle = c.fill; ctx.fill('evenodd');
+    ctx.beginPath(); T.traceOutline(ctx, table); ctx.clip('evenodd');
     const b = T.bounds(table);
     if (c.grid) {
       for (const [step, col, lw] of c.grid) {

@@ -245,10 +245,15 @@
       }
     }
 
-    // Track clipping an inside corner of the table outline.
+    // Track whose edges are on the table but which still crosses the outline (an
+    // inside corner, a cut-out, a curved edge): its centreline comes closer to an
+    // edge than half the track width.
     if (table) {
-      for (const c of T.corners(table)) {
-        for (const p of result.placed) if (!off.has(p.index) && distanceTo(p, c) < half - 0.01) off.add(p.index);
+      for (const p of result.placed) {
+        if (off.has(p.index)) continue;
+        for (const q of samples(p.pose, p.def, p.dir, 0.5, 0)) {
+          if (T.distanceToEdge(table, q.x, q.y) < half - 0.01) { off.add(p.index); break; }
+        }
       }
     }
 

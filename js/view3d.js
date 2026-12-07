@@ -96,18 +96,35 @@
       const tb = T.bounds(table);
       this.tb = tb;
 
-      // Table: one slab per section, with a light 12" grid.
+      // Table: the outline (sections merged, cut-outs as holes) extruded downward,
+      // with a light 12" grid on top.
       const felt = new THREE.MeshStandardMaterial({ color: '#3d6b48', roughness: 0.95 });
       const gridPts = [];
-      for (const p of table.parts) {
-        if (p.op === 'cut' || p.type !== 'rect') continue;
-        const m = new THREE.Mesh(new THREE.BoxGeometry(p.w, p.h, TABLE_T), felt);
-        m.position.set(p.x + p.w / 2, p.y + p.h / 2, -TABLE_T / 2);
+      for (const poly of T.outline(table)) {
+        const shape = new THREE.Shape(poly[0].map(([x, y]) => new THREE.Vector2(x, y)));
+        for (const hole of poly.slice(1)) shape.holes.push(new THREE.Path(hole.map(([x, y]) => new THREE.Vector2(x, y))));
+        const geo = new THREE.ExtrudeGeometry(shape, { depth: TABLE_T, bevelEnabled: false, curveSegments: 1 });
+        const m = new THREE.Mesh(geo, felt);
+        m.position.z = -TABLE_T;
         m.receiveShadow = true;
         this.group.add(m);
-        for (let x = Math.ceil(p.x / 12) * 12; x <= p.x + p.w; x += 12) gridPts.push(x, p.y, 0.01, x, p.y + p.h, 0.01);
-        for (let y = Math.ceil(p.y / 12) * 12; y <= p.y + p.h; y += 12) gridPts.push(p.x, y, 0.01, p.x + p.w, y, 0.01);
       }
+      // Grid lines, kept to the parts that are on the table.
+      const line = (x0, y0, x1, y1) => {
+        const L = Math.hypot(x1 - x0, y1 - y0), n = Math.max(1, Math.ceil(L / 0.5));
+        let from = null;
+        for (let i = 0; i <= n; i++) {
+          const x = x0 + ((x1 - x0) * i) / n, y = y0 + ((y1 - y0) * i) / n, on = T.contains(table, x, y);
+          if (on && !from) from = [x, y];
+          if ((!on || i === n) && from) {
+            const px = on ? x : x0 + ((x1 - x0) * (i - 1)) / n, py = on ? y : y0 + ((y1 - y0) * (i - 1)) / n;
+            if (px !== from[0] || py !== from[1]) gridPts.push(from[0], from[1], 0.01, px, py, 0.01);
+            from = null;
+          }
+        }
+      };
+      for (let x = Math.ceil(tb.minX / 12) * 12; x <= tb.maxX; x += 12) line(x, tb.minY, x, tb.maxY);
+      for (let y = Math.ceil(tb.minY / 12) * 12; y <= tb.maxY; y += 12) line(tb.minX, y, tb.maxX, y);
       if (gridPts.length) {
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.Float32BufferAttribute(gridPts, 3));

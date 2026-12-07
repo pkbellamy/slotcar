@@ -151,8 +151,9 @@ Each step below was a user request; the commit is in brackets.
   seed for repeatable runs, and an exhaustive mode for small inventories.
 - Settings fields for support span, slide and angle, ramp easing and crossing angle.
 - **Drag-and-drop table builder** with cut-outs, angled sections and curved edges in a
-  separate Table view: design proposed in [TABLE-BUILDER-DESIGN.md](TABLE-BUILDER-DESIGN.md),
-  awaiting review. (Negative table coordinates were fixed on 7 Dec 2026, `1ab9f4a`.)
+  separate Table view: design agreed in [TABLE-BUILDER-DESIGN.md](TABLE-BUILDER-DESIGN.md).
+  Phase 1 (geometry core: any-shape outlines via polygon-clipping) is done; phases 2–4
+  (the Table view UI, more shapes, integration) are next. (Negative table coordinates were fixed on 7 Dec 2026, `1ab9f4a`.)
 - Editing in 3D, or a split 2D and 3D view.
 - Move the test scripts into the repo as an automated suite.
 - **More track pieces** (lane changer, banked curves, lap counter): research started,

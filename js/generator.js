@@ -83,7 +83,7 @@
     const nTracks = Math.max(1, Math.min(4, Math.round((opts.lanes || 2) / 2)));
     const defs = opts.inventory.filter(d => d.owned > 0).map(d => (d.terminal ? { ...d, owned: Math.min(d.owned, nTracks) } : d));
     const half = G.TRACK.width / 2;
-    const tb = T.bounds(table), tCorners = T.corners(table);
+    const tb = T.bounds(table);
     // Bridges: at most one per table section; the lower track stays on the table and
     // the upper one is level at the clearance height where it passes over.
     const settings = { maxGrade: opts.maxGrade || G.DEFAULT_SETTINGS.maxGrade, clearance: opts.clearance || G.DEFAULT_SETTINGS.clearance };
@@ -229,7 +229,7 @@
       if (placeTerm && mode !== 'x') return pickTermStart();
       for (let k = 0; k < 400; k++) {
         const x = tb.minX + Math.random() * tb.w, y = tb.minY + Math.random() * tb.h;
-        if (!T.fitsTrack(table, x, y, half, tCorners)) continue;
+        if (!T.fitsTrack(table, x, y, half)) continue;
         S.x = Math.round(x * 4) / 4; S.y = Math.round(y * 4) / 4; S.h = 90 * ((Math.random() * 4) | 0);
         S.c = Math.round(Math.cos(S.h * G.DEG)); S.s = Math.round(Math.sin(S.h * G.DEG));
         if (onTable(0, 0)) return true;
@@ -262,7 +262,7 @@
         // to the terminal's start.
         const off = G.TRACK.width * (K - 1);
         const x = cx - s * off - c * (L / 2), y = cy + c * off - s * (L / 2);
-        if (!T.fitsTrack(table, x, y, half, tCorners)) continue;
+        if (!T.fitsTrack(table, x, y, half)) continue;
         S.x = Math.round(x * 4) / 4; S.y = Math.round(y * 4) / 4; S.h = h; S.c = c; S.s = s;
         if (onTable(0, 0)) return true;
       }
@@ -274,7 +274,7 @@
     const GR = 0.25, gw = Math.ceil(tb.w / GR) + 1, gh = Math.ceil(tb.h / GR) + 1;
     const fitGrid = new Uint8Array(gw * gh);
     for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
-      fitGrid[j * gw + i] = T.fitsTrack(table, tb.minX + i * GR, tb.minY + j * GR, half + G.TRACK.width * (K - 1) + GR * 0.71, tCorners) ? 1 : 0;
+      fitGrid[j * gw + i] = T.fitsTrack(table, tb.minX + i * GR, tb.minY + j * GR, half + G.TRACK.width * (K - 1) + GR * 0.71) ? 1 : 0;
     }
     const onTable = (rx, ry) => {
       const i = Math.round((S.x + S.c * rx - S.s * ry - tb.minX) / GR), j = Math.round((S.y + S.s * rx + S.c * ry - tb.minY) / GR);

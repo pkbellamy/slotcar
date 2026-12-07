@@ -16,9 +16,14 @@ the folder with any static server, e.g. `python3 -m http.server`.
 
 - **Table shape**: sections that add area and cut-outs that remove it (presets for
   rectangle, door, 4×8 sheet, L, U and T). Edit sizes and positions as numbers, or
-  open the **Table view** (Table | 2D | 3D): drag sections, cut-outs or L/U/T
-  shapes from the palette onto the table, select (Shift for several), move, resize
-  by the handles, nudge with the arrow keys, duplicate (Ctrl+D) and delete. Moves
+  open the **Table view** (Table | 2D | 3D): drag shapes from the palette onto the
+  table (rectangle, cut-out, L/U/T, 45° angled piece, circle, D end, curved corner,
+  round hole) or draw any straight-edged shape with the Polygon tool. Select (Shift
+  for several), move, nudge with the arrow keys, duplicate (Ctrl+D) and delete. The
+  selected part has handles: resize, rotate (15° steps), corner radius on
+  rectangles, radius on circles, and on polygons a handle per point (drag a side's
+  + to add one, double-click a point to remove it); "Convert to polygon" turns a
+  rectangle into points you can clip or move. Moves
   snap to a 1" or ½" grid, to other parts' edges (with guide lines) and to the
   origin; hold Alt to place freely. A properties panel gives exact numbers,
   section or cut-out, and the table's size and area, and flags parts that don't

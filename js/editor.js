@@ -171,6 +171,7 @@
         this.tool.dragOver(key, this.toWorld(e), e.altKey);
       });
       canvas.addEventListener('dragleave', () => this.tool.dragEnd());
+      canvas.addEventListener('dblclick', e => { if (this.app.tableEdit) { this.tool.onDblClick(this.toWorld(e)); e.preventDefault(); } });
       canvas.addEventListener('drop', e => {
         const key = dragKey(e);
         if (!key) return;
@@ -195,7 +196,8 @@
     fit() {
       // In the Table view, leave room for the palette (top) and properties (right).
       const b = T.bounds(this.app.state.table), m = 50, te = this.app.tableEdit;
-      const mr = te ? 270 : m, mt = te ? 70 : m;
+      const bar = document.getElementById('tblBar');
+      const mr = te ? 270 : m, mt = te ? (bar ? bar.offsetHeight : 40) + 40 : m;
       const s = Math.max(0.5, Math.min((this.w - m - mr) / b.w, (this.h - m - mt) / b.h));
       this.view = { s, ox: m + (this.w - m - mr - b.w * s) / 2 - b.minX * s, oy: mt + (this.h - m - mt + b.h * s) / 2 + b.minY * s };
       this.draw();
@@ -248,13 +250,14 @@
       const d = this.drag;
       if (!d) {
         // Table view: show what a press would do.
-        if (this.app.tableEdit && e.target === this.canvas) this.canvas.style.cursor = this.tool.cursorAt(this.toWorld(e));
+        if (this.app.tableEdit && e.target === this.canvas) this.canvas.style.cursor = this.tool.onHover(this.toWorld(e), e);
         return;
       }
       const dx = e.clientX - d.x, dy = e.clientY - d.y;
       if (!d.moved && Math.hypot(dx, dy) < 4) return;
-      if (!d.moved && (d.mode === 'move' || d.mode === 'part' || d.mode === 'resize')) this.app.pushHistory();
+      if (!d.moved && (d.mode === 'move' || (d.table && d.mode !== 'pan' && d.mode !== 'draw'))) this.app.pushHistory();
       d.moved = true;
+      if (d.table && d.mode === 'draw') return;
       if (d.table && d.mode !== 'pan') this.tool.onMove(e, d, dx, dy);
       else if (d.mode === 'pan') {
         this.view.ox = d.view.ox + dx; this.view.oy = d.view.oy + dy;

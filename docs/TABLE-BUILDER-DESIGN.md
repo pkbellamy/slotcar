@@ -184,3 +184,18 @@ rectangle tables; that's the regression check before any UI work.
     also listing non-rectangular parts and cut-outs.
   - Rotated rectangles, circles and polygons can be selected, moved and edited by
     number where they have fields; their handles come in phase 3.
+- **Phase 3 (more shapes): done.**
+  - Palette additions: Angled (24" 45° triangle), Polygon… (draw tool: click each
+    corner, double-click, Enter or click the first point to finish, Backspace
+    removes the last point, Esc cancels), Circle, D end (half circle), Curved corner
+    (quarter circle) and Round hole (circle cut-out).
+  - Rectangles: a rotate handle (15° steps, Alt for free, angle shown while
+    turning); resizing a rotated rectangle keeps the opposite side in place and
+    snaps sizes to the grid; a corner-radius handle (diamond) inside the top-right
+    corner; rotation and corner radius fields; "Convert to polygon".
+  - Circles: a radius handle; "Part circle" turns a circle into an arc (sector)
+    with From/To angles and a rotate handle.
+  - Polygons: point handles (snap to the grid and to other parts' edges and
+    corners), a "+" on each side that adds a point when dragged, double-click a
+    point to remove it (or a side to add one), a rotate handle, and a numeric
+    point list with remove buttons.

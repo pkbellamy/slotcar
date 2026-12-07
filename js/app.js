@@ -295,10 +295,46 @@
       const p = this.state.table.parts[i];
       if (!p || !isFinite(v)) return;
       if ((key === 'w' || key === 'h') && v < 3) v = 3;
-      if ((key === 'r') && v < 1) v = 1;
-      if (p[key] === v) return;
+      if (key === 'r' && p.type === 'circle' && v < 1.5) v = 1.5;
+      if (key === 'r' && p.type === 'rect') v = Math.max(0, Math.min(v, p.w / 2, p.h / 2));
+      if (key === 'angle' || key === 'start' || key === 'end') { v = ((v % 360) + 360) % 360; if (v > 180) v -= 360; }
+      if (p[key] === r2(v) || (!p[key] && !v && (key === 'angle' || key === 'r'))) { this.renderTableProps(); return; }
       this.pushHistory();
       p[key] = r2(v);
+      if (p.type === 'rect' && (key === 'angle' || key === 'r') && !p[key]) delete p[key];
+      this.commitTable(false);
+    },
+    // A polygon point (k) coordinate, or remove it.
+    setPoint(i, k, axis, v) {
+      const p = this.state.table.parts[i];
+      if (!p || p.type !== 'poly' || !isFinite(v) || p.points[k][axis] === r2(v)) return;
+      this.pushHistory();
+      p.points[k][axis] = r2(v);
+      this.commitTable(false);
+    },
+    removePoint(i, k) {
+      const p = this.state.table.parts[i];
+      if (!p || p.type !== 'poly') return;
+      if (p.points.length <= 3) { this.notify('A shape needs at least 3 points.', 'bad'); return; }
+      this.pushHistory();
+      p.points.splice(k, 1);
+      this.commitTable(false);
+    },
+    // Turn a rectangle into a polygon with the same corners, so corners can be moved or clipped.
+    toPolygon(i) {
+      const p = this.state.table.parts[i];
+      if (!p || p.type !== 'rect') return;
+      this.pushHistory();
+      const pts = T.PART_TYPES.rect.ring({ ...p, r: 0 }).map(([x, y]) => [r2(x), r2(y)]);
+      this.state.table.parts[i] = { id: p.id, type: 'poly', op: p.op, points: pts };
+      this.commitTable(false);
+    },
+    // Circle <-> arc (sector).
+    setArc(i, arc) {
+      const p = this.state.table.parts[i];
+      if (!p || p.type !== 'circle' || arc === (p.start !== undefined)) return;
+      this.pushHistory();
+      if (arc) { p.start = -90; p.end = 90; } else { delete p.start; delete p.end; }
       this.commitTable(false);
     },
     setPartOp(idx, op) {
@@ -372,13 +408,25 @@
       const box = $('palette'), V = SlotTableView;
       const icon = parts => {
         const b = V.groupBounds(parts), k = Math.min(20 / (b.maxX - b.minX), 14 / (b.maxY - b.minY));
-        const r = parts.map(p => `<rect x="${1 + (p.x - b.minX) * k}" y="${1 + (b.maxY - p.y - p.h) * k}" width="${p.w * k}" height="${p.h * k}"
-          fill="${p.op === 'cut' ? 'none' : '#4f8a5b'}" stroke="${p.op === 'cut' ? '#f0c08a' : '#8fb996'}" stroke-width="1" ${p.op === 'cut' ? 'stroke-dasharray="2 1.5"' : ''}/>`).join('');
+        const ox = (22 - (b.maxX - b.minX) * k) / 2, oy = (16 - (b.maxY - b.minY) * k) / 2;
+        const r = parts.map(p => {
+          const d = T.PART_TYPES[p.type].ring(p).map(([x, y], n) => `${n ? 'L' : 'M'}${(ox + (x - b.minX) * k).toFixed(1)} ${(oy + (b.maxY - y) * k).toFixed(1)}`).join('') + 'Z';
+          return `<path d="${d}" fill="${p.op === 'cut' ? 'none' : '#4f8a5b'}" stroke="${p.op === 'cut' ? '#f0c08a' : '#8fb996'}" stroke-width="1" ${p.op === 'cut' ? 'stroke-dasharray="2 1.5"' : ''}/>`;
+        }).join('');
         return `<svg viewBox="0 0 22 16" aria-hidden="true">${r}</svg>`;
       };
       for (const [key, it] of Object.entries(V.PALETTE)) {
         const btn = document.createElement('button');
-        btn.className = 'pal' + (key === 'cut' ? ' cut' : '');
+        const isCut = it.make().every(p => p.op === 'cut');
+        btn.className = 'pal' + (isCut ? ' cut' : '');
+        if (key === 'tri' || key === 'circle') box.appendChild(Object.assign(document.createElement('span'), { className: 'pal-sep' }));
+        if (it.draw) {
+          btn.title = it.title;
+          btn.innerHTML = `${icon(it.make())}<span>${it.label}</span>`;
+          btn.onclick = () => this.editor.tool.startDrawing('add');
+          box.appendChild(btn);
+          continue;
+        }
         btn.draggable = true; btn.title = it.title + ' · drag onto the table, or click to add';
         btn.innerHTML = `${icon(it.make())}<span>${it.label}</span>`;
         btn.addEventListener('dragstart', e => {
@@ -393,6 +441,8 @@
         };
         box.appendChild(btn);
       }
+      // Keep the properties panel below the palette bar, however many rows it takes.
+      new ResizeObserver(() => { $('tblProps').style.top = ($('tblBar').offsetHeight + 16) + 'px'; }).observe($('tblBar'));
       const snap = $('tblSnap');
       snap.value = String(this.tableSnap());
       snap.onchange = () => { this.state.settings.tableSnap = +snap.value; this.save(); };
@@ -414,11 +464,18 @@
         const i = sel[0], p = t.parts[i];
         h += `<h3>${nm(i)} ${name(p)} <span class="hint">(${shape(p)})</span></h3>
           <span class="seg"><button data-op="add" class="${p.op !== 'cut' ? 'on' : ''}" title="This part adds table area">Section</button><button data-op="cut" class="${p.op === 'cut' ? 'on' : ''}" title="This part removes area (a hole or notch)">Cut-out</button></span>`;
-        const fields = p.type === 'rect' ? [['x', 'X (left)'], ['y', 'Y (bottom)'], ['w', 'Width'], ['h', 'Depth']]
-          : p.type === 'circle' ? [['x', 'Centre X'], ['y', 'Centre Y'], ['r', 'Radius']] : [];
-        if (fields.length) h += `<div class="grid">${fields.map(([k, l]) => `<label for="tp_${k}">${l}</label><input id="tp_${k}" type="number" step="${this.tableSnap()}" data-k="${k}" value="${p[k]}">`).join('')}</div>`;
-        else h += `<p class="hint">${T.PART_TYPES[p.type].describe(p)}. Its points can be edited in a later version; it can be moved now.</p>`;
-        if (p.type === 'rect' && (p.angle || p.r)) h += `<p class="hint">${p.angle ? `Rotated ${p.angle}°. ` : ''}${p.r ? `${p.r}" corners. ` : ''}Rotation and corner handles come in the next update.</p>`;
+        const st = this.tableSnap();
+        const fields = p.type === 'rect' ? [['x', 'X (left)', st], ['y', 'Y (bottom)', st], ['w', 'Width', st], ['h', 'Depth', st], ['angle', 'Rotation °', 15], ['r', 'Corner radius', st]]
+          : p.type === 'circle' ? [['x', 'Centre X', st], ['y', 'Centre Y', st], ['r', 'Radius', st], ...(p.start !== undefined ? [['start', 'From °', 15], ['end', 'To °', 15]] : [])] : [];
+        if (fields.length) h += `<div class="grid">${fields.map(([k, l, stp]) => `<label for="tp_${k}">${l}</label><input id="tp_${k}" type="number" step="${stp}" data-k="${k}" value="${p[k] || 0}">`).join('')}</div>`;
+        if (p.type === 'rect' && p.angle) h += `<p class="hint">X and Y are the corner before rotation; it turns about its centre.</p>`;
+        if (p.type === 'circle') h += `<label class="check"><input type="checkbox" data-arc ${p.start !== undefined ? 'checked' : ''}> Part circle (an arc from one angle to another; 0° points right, 90° up)</label>`;
+        if (p.type === 'poly') {
+          h += `<p class="hint">Drag a point to move it, drag a side's + to add one, double-click a point to remove it.</p><div class="pts">` +
+            p.points.map(([x, y], k) => `<span class="no">${k + 1}</span><input type="number" step="${st}" data-pt="${k}" data-ax="0" value="${x}" aria-label="Point ${k + 1} x">
+              <input type="number" step="${st}" data-pt="${k}" data-ax="1" value="${y}" aria-label="Point ${k + 1} y"><button class="del" data-rmpt="${k}" title="Remove this point" ${p.points.length <= 3 ? 'disabled' : ''}>✕</button>`).join('') + `</div>`;
+        }
+        if (p.type === 'rect' && !p.r) h += `<div class="btns"><button data-act="poly" title="Make this a polygon, so its corners can be moved or clipped">Convert to polygon</button></div>`;
         h += `<div class="btns"><button data-act="dup" title="Copy it, placed alongside (Ctrl+D)">Duplicate</button><button data-act="del" class="danger" title="Delete (Del)">Delete</button>
           <button data-act="back" title="Move earlier in the list" ${i === 0 ? 'disabled' : ''}>Send back</button><button data-act="fwd" title="Move later in the list" ${i === t.parts.length - 1 ? 'disabled' : ''}>Bring forward</button></div>`;
         if (flags.loose.has(i)) h += `<p class="bad">This section doesn't touch the rest of the table.</p>`;
@@ -444,11 +501,18 @@
       box.querySelectorAll('input[data-k]').forEach(inp => inp.addEventListener('change', () => {
         this.setPart(sel[0], inp.dataset.k, parseFloat(inp.value)); inp.blur(); this.renderTableProps();
       }));
+      box.querySelectorAll('input[data-pt]').forEach(inp => inp.addEventListener('change', () => {
+        this.setPoint(sel[0], +inp.dataset.pt, +inp.dataset.ax, parseFloat(inp.value)); inp.blur(); this.renderTableProps();
+      }));
+      box.querySelectorAll('button[data-rmpt]').forEach(btn => btn.onclick = () => this.removePoint(sel[0], +btn.dataset.rmpt));
+      const arc = box.querySelector('input[data-arc]');
+      if (arc) arc.onchange = () => this.setArc(sel[0], arc.checked);
       box.querySelectorAll('button[data-op]').forEach(btn => btn.onclick = () => this.setPartOp(sel, btn.dataset.op));
       box.querySelectorAll('button[data-act]').forEach(btn => btn.onclick = () => {
         const a = btn.dataset.act;
         if (a === 'dup') this.duplicateParts(sel);
         else if (a === 'del') this.removeParts(sel);
+        else if (a === 'poly') this.toPolygon(sel[0]);
         else this.reorderPart(sel[0], a === 'fwd' ? 1 : -1);
       });
     },
@@ -1192,6 +1256,7 @@
         else if (this.is3d) return;
         else if (this.tableEdit) {
           // Table view keys.
+          if (this.editor.tool.onKey(e)) { e.preventDefault(); return; }
           const sel = this.selParts, k = e.key, step = this.tableSnap() * (e.shiftKey ? 6 : 1);
           const nudge = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[k];
           if (k === 'Delete' || k === 'Backspace') this.removeParts(sel);

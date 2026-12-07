@@ -1,6 +1,6 @@
 # Design note: using the whole table (sections and anchors)
 
-Status: agreed and built 7 Dec 2026. Related:
+Status: agreed and built 7 Dec 2026; U-table follow-up being built (see below). Related:
 [TABLE-BUILDER-DESIGN.md](TABLE-BUILDER-DESIGN.md), [PROJECT-HISTORY.md](PROJECT-HISTORY.md).
 
 ## Problem
@@ -118,6 +118,35 @@ way to go (greedy steering made spirals), and giving up on a guided restart afte
 1,500 search steps instead of 4,000. With a larger inventory (12" and 15" curves
 added, three times the straights) Require finds about 5 U layouts in 6 s. Touch
 anchors on a rectangle: 24 layouts for one, 5 for two plus an avoid.
+
+## Follow-up: U tables and "what would it take" (agreed 7 Dec 2026)
+
+Require on a U table with the stock pieces finds 0 to 2 layouts. Decisions: plan a
+route, grow near misses into missed sections, and when nothing is found, say which
+pieces (and how many) would do it. Any shape that reaches every section counts.
+
+1. **Route plan.** At each guided restart, order the targets to visit (shortest
+   tour from the start through every reach target and back, by walking distance
+   between targets; exact for up to 7 targets, nearest-next beyond). Steering aims
+   at the next unmet target in that order instead of the nearest one.
+2. **Reroute near misses.** Closed layouts that pass every check but miss a target
+   (Require drops them today) go into a small pool, best first. Some guided
+   restarts take one, cut out a run of 2 to 8 pieces next to the missed target,
+   keep the rest of the loop fixed in place, and search a new path for the gap,
+   steered through the missed target. This grows hairpins ("fingers") into arms
+   as well as horseshoes. In Prefer, near misses come from the results.
+3. **Parts advisor.** When Require finds nothing (or the up-front check says the
+   pieces can't reach), the finder runs a second, short search with a larger
+   inventory: every plain straight and curve in your inventory at three times
+   your count (at least 4 of each), and the piece limit raised by 75%. From the
+   layouts that use the whole table it picks the one that needs the fewest pieces
+   you don't own, and reports: "To use the whole table, add 2× Straight 15",
+   4× 9" radius 1/4 curve (and allow up to 30 pieces)". Those layouts are shown,
+   tagged "needs N more"; loading one shows the shortfall in the status panel.
+   If even that finds nothing, it says so and suggests a longer search.
+
+Done when the advisor gives a concrete list for the U with the stock pieces, and
+route plus reroute raise the Require count on U, L and T (measured as above).
 
 ## Risks
 

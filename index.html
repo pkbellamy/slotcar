@@ -180,6 +180,11 @@
         </div>
         <label class="check"><input id="gCross" type="checkbox" checked> Also find figure-8s (uses a crossover)</label>
         <button id="gRun" class="primary">Find layouts</button>
+        <div class="row ext-row">
+          <button id="gExtend" title="Keep your layout, break it open by 2-8 pieces and search for an extension into unused table space (bridges and raised track allowed)">Extend this layout</button>
+          <label class="check" title="The extension may cross over your track (or under raised parts of it); your track's heights are kept"><input id="gExtBridges" type="checkbox" checked> Allow new bridges</label>
+        </div>
+        <p class="hint" id="gExtHint"></p>
         <p class="hint" id="gProgress"></p>
         <div id="gResults"></div>
       </section>

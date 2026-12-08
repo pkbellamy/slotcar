@@ -145,6 +145,14 @@ Each step below was a user request; the commit is in brackets.
     an advisor that says what it would take when Require finds nothing. On the U
     the limit turned out to be the 24-piece maximum, not the stock pieces.
 
+### 8 Dec 2026
+
+19. **Extend this layout** [`c809701` design, then this commit]. Break the loop in
+    the editor open by 2-8 pieces (at the selected piece or next to unused space)
+    and search for an extension with spare pieces, over or under the existing
+    track with its heights kept; a parts advisor when nothing fits. See
+    [LAYOUT-EXTEND-DESIGN.md](LAYOUT-EXTEND-DESIGN.md).
+
 ### Questions answered along the way (no code change)
 
 - **Why runs differ:** the set of designs is finite but far too large to

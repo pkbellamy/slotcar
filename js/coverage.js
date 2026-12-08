@@ -173,6 +173,18 @@
     };
   }
 
+  // Add a reach target with goal cells `goal` to a model (e.g. unused table space
+  // for extending a layout). Returns the target, or null if no bit is left.
+  function addTarget(model, kind, label, goal) {
+    const b = model.targets.length;
+    if (b >= 31 || !goal.length) return null;
+    const t = { kind, label, goal, bit: 1 << b, dist: dijkstra(model.usable, model.cw, model.ch, goal) };
+    model.targets.push(t);
+    model.reachBits |= t.bit; model.allBits |= t.bit;
+    for (const c of goal) model.cellMask[c] |= t.bit;
+    return t;
+  }
+
   // Visiting order for `list` (reach targets) on a loop from and back to the point
   // whose distance to each target is t.home: the shortest tour by walking distance
   // between targets (every order up to 7 targets, nearest-next beyond).
@@ -240,5 +252,5 @@
     return pts;
   }
 
-  root.SlotCover = { build, measure, route, centreLine, winding, blockers, clearOf, CG };
+  root.SlotCover = { build, measure, route, addTarget, walk: dijkstra, centreLine, winding, blockers, clearOf, CG };
 })(typeof window !== 'undefined' ? window : globalThis);

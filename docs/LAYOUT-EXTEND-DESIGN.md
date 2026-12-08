@@ -1,6 +1,6 @@
 # Design note: extending an existing layout
 
-Status: agreed 8 Dec 2026, being built. Related:
+Status: agreed and built 8 Dec 2026. Related:
 [TABLE-COVERAGE-DESIGN.md](TABLE-COVERAGE-DESIGN.md) (rerouting near misses uses
 the same machinery).
 
@@ -48,17 +48,47 @@ unused table space.
   (at most 4); the first that passes `analyze` (fit, overlaps with clearance,
   grades, supports, anchors) is kept.
 - **Scoring:** inches of new centre line in unused space, then total length.
-  Results keep your original start and piece order where the first piece was
-  kept, so build numbers stay familiar.
+  Extensions that add less than 3" are dropped (the gap refilled as it was).
+- **Start and order:** any loop closes within a small tolerance (0.3", 0.5°), and
+  both the old loop and the new path have one. Results keep your original start
+  and piece order (so build numbers stay familiar) when that version passes every
+  check on its own; otherwise the layout starts at the first kept piece after the
+  break, where every kept piece sits exactly as before.
 
 ## In the app
 
-- A **Extend layout** button in the finder panel, with "Allow new bridges". A
+- An **Extend this layout** button in the finder panel, with "Allow new bridges". A
   hint says where it will break ("around piece 7" or "next to unused space").
   It uses the search time setting.
 - Results appear as thumbnails, tagged with the added length and "+N" in unused
   space"; clicking loads one (undo restores yours).
 - Nothing found: the parts advisor runs with more pieces and lists what to buy.
+
+## Results
+
+Node checks on the L and T tables (6 s searches, default inventory): every result
+closed and passed fit, overlap, grade and support checks, kept pieces stayed in
+place (within the closing tolerance) with their heights unchanged.
+
+| Base layout | Results | With a new bridge | Best added |
+|---|---|---|---|
+| 8-piece loop, L table | 85 to 180 | 0 to 5 | 6' 10" |
+| 24-piece loop with a bridge, L table | 87 to 114 | 5 to 11 | 4' 5" |
+| 6-piece loop, T table, 4 lanes | 43 | 0 | 5' 1" |
+
+What made it work:
+
+- Where the new path joins the kept track is not a crossing (it was counted as one).
+- A path that crosses the loop once turns 360° more or less in all, so with
+  bridges the gap may close at the original total turn ± 360°.
+- Bridge heights are level across whole pieces (heights are set at joints), and
+  crossings closer to either end of the gap than a ramp's length are pruned while
+  searching.
+- About a third of the restarts aim for space on the far side of the existing
+  track, which is what produces bridges; up to 12 bridged results are always
+  among those shown.
+- With no spare pieces, the advisor considers extensions at least half as long as
+  the longest it found, then the fewest pieces to buy.
 
 ## Risks
 

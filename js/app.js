@@ -1087,6 +1087,7 @@
       const notes = this.issues().filter(([, t]) => !t.startsWith('Track is open'));
       for (const [cls, t] of notes) rows.push(`<p class="hint ${cls}">${esc(t)}</p>`);
       $('status').innerHTML = rows.join('');
+      this.renderExtendHint();
     },
 
     // Per-track view of the selected piece (read-only: outer tracks always copy the
@@ -1290,30 +1291,82 @@
       });
     },
 
+    // ---- Extending the current layout (docs/LAYOUT-EXTEND-DESIGN.md) -------------
+
+    renderExtendHint() {
+      const res = this.computed.result, n = this.state.layout.pieces.length, sel = this.state.selected;
+      const ok = res.closed && n >= 4;
+      $('gExtend').disabled = !ok && !this.gen;
+      $('gExtHint').textContent = !ok ? 'Extending needs a closed loop in the editor.'
+        : sel >= 0 ? `Breaks open around piece ${sel + 1} (selected).` : 'Breaks open next to unused table space; select a piece to choose the spot.';
+    },
+    extendLayout() {
+      if (this.gen) { this.gen.cancel(); return; }
+      const btn = $('gExtend'), prog = $('gProgress'), out = $('gResults');
+      const inventory = clone(this.state.inventory), table = clone(this.state.table), lanes = this.lanes();
+      const layout = clone(this.state.layout), sel = this.state.selected;
+      out.innerHTML = '';
+      btn.textContent = 'Stop';
+      prog.textContent = 'Looking for extensions…';
+      const gopts = {
+        inventory, table, lanes, goal: 'any', minPieces: 0,
+        maxPieces: layout.pieces.length + 32,
+        timeLimit: parseFloat($('gTime').value) || 8,
+        requireTerminal: false, terminalAt: null, allowCrossovers: false, maxBridges: 0,
+        maxGrade: this.state.settings.maxGrade, clearance: this.state.settings.clearance,
+        coverage: 'off',
+        extend: { pieces: layout.pieces, start: layout.start, at: sel, bridges: $('gExtBridges').checked },
+      };
+      const done = r => {
+        this.gen = null; btn.textContent = 'Extend this layout';
+        if (r.error) { prog.textContent = r.error; this.renderExtendHint(); return; }
+        const res = r.results, br = res.filter(x => x.bridges).length;
+        if (!res.length) {
+          const msg = 'No extension fitted with your spare pieces.';
+          prog.textContent = msg;
+          this.adviseCoverage(gopts, msg, 'extend');
+          return;
+        }
+        const best = res[0];
+        prog.textContent = `${res.length} extension(s) found${br ? `, ${br} with a bridge` : ''}: up to ${E.fmtFt(Math.round(Math.max(...res.map(x => x.added))))} more track` +
+          (r.extend && r.extend.space ? `, best reaching ${best.gain}" into unused table space` : '') + '. Click one to load it (undo restores your layout). Your track stays where it is, heights included.';
+        // Keep bridged extensions in view: up to 12 of them among the 40 shown.
+        const bridged = res.filter(x => x.bridges).slice(0, 12), flat = res.filter(x => !x.bridges);
+        const shown = bridged.concat(flat.slice(0, 40 - bridged.length)).sort((x, y) => y.gain - x.gain || y.added - x.added);
+        this.showResults(shown, inventory, table, lanes);
+      };
+      this.gen = SlotGen.generate(gopts, {
+        progress: p => { prog.textContent = `Looking for extensions… ${p.found} found (${(p.elapsed / 1000).toFixed(1)} s)`; },
+        done,
+      });
+    },
+
     // Require found nothing: search again with a higher piece limit, then with more
     // pieces, and say what it would take to use the whole table
     // (docs/TABLE-COVERAGE-DESIGN.md, parts advisor).
-    adviseCoverage(gopts, before) {
-      const btn = $('gRun'), prog = $('gProgress');
+    adviseCoverage(gopts, before, kind) {
+      const ext = kind === 'extend';
+      const btn = ext ? $('gExtend') : $('gRun'), prog = $('gProgress'), idle = ext ? 'Extend this layout' : 'Find layouts';
       const owned = Object.fromEntries(gopts.inventory.map(d => [d.id, d.owned]));
       const totalOwned = gopts.inventory.reduce((a, d) => a + d.owned, 0);
       const K = gopts.lanes / 2, time = Math.max(4, gopts.timeLimit * 0.6);
       const plain = d => (d.kind === 'straight' && !d.terminal) || d.kind === 'curve';
       const stages = [];
       // 1. Your pieces, with a higher limit on how many a layout may use.
-      if (gopts.maxPieces * K < totalOwned) stages.push({ label: 'a higher piece limit', inventory: gopts.inventory, maxPieces: Math.floor(totalOwned / K) });
+      if (!ext && gopts.maxPieces * K < totalOwned) stages.push({ label: 'a higher piece limit', inventory: gopts.inventory, maxPieces: Math.floor(totalOwned / K) });
       // 2. More of each straight and curve you have (three times, at least 4).
       stages.push({
         label: 'more pieces',
         inventory: gopts.inventory.map(d => (plain(d) ? { ...d, owned: Math.max(3 * d.owned, 4) } : { ...d })),
-        maxPieces: Math.round(Math.max(gopts.maxPieces, totalOwned / K) * 1.75),
+        maxPieces: ext ? gopts.maxPieces : Math.round(Math.max(gopts.maxPieces, totalOwned / K) * 1.75),
       });
       const names = Object.fromEntries(gopts.inventory.map(d => [d.id, d.name]));
       const run = k => {
         const st = stages[k];
         if (!st) {
-          this.gen = null; btn.textContent = 'Find layouts';
-          prog.textContent = `${before} Even with three times the straights and curves, no layout in this search used the whole table. ` +
+          this.gen = null; btn.textContent = idle;
+          prog.textContent = ext ? `${before} Even with three times the straights and curves, nothing fitted: try another spot (select a piece), a longer search, or allowing bridges.`
+            : `${before} Even with three times the straights and curves, no layout in this search used the whole table. ` +
             'Try a longer search, or check the table: a section track can barely get into, or anchors far apart, can make it impossible.';
           return;
         }
@@ -1323,8 +1376,8 @@
         const h = SlotGen.generate({ ...gopts, inventory: st.inventory, maxPieces: st.maxPieces, minPieces: 0, timeLimit: time }, {
           progress: p => { prog.textContent = `${before} Checking what it would take (${st.label})… ${p.found} found (${(p.elapsed / 1000).toFixed(1)} s)`; },
           done: r => {
-            const full = (r.results || []).filter(x => x.cover && !x.cover.missed.length);
-            if (!full.length && stopped) { this.gen = null; btn.textContent = 'Find layouts'; prog.textContent = `${before} Stopped.`; return; }
+            const full = (r.results || []).filter(x => ext || (x.cover && !x.cover.missed.length));
+            if (!full.length && stopped) { this.gen = null; btn.textContent = idle; prog.textContent = `${before} Stopped.`; return; }
             if (!full.length) { run(k + 1); return; }
             const byId = Object.fromEntries(st.inventory.map(d => [d.id, d]));
             for (const x of full) {
@@ -1332,16 +1385,21 @@
               x.buy = Object.entries(used).map(([id, u]) => [id, u - (owned[id] || 0)]).filter(([, n]) => n > 0);
               x.buyN = x.buy.reduce((a, [, n]) => a + n, 0);
             }
-            full.sort((a, b) => a.buyN - b.buyN || (a.count - a.crossovers) - (b.count - b.crossovers));
+            if (ext) {
+              // Worthwhile extensions only (at least half as long as the longest), then fewest to buy.
+              const top = Math.max(...full.map(x => x.added));
+              full.splice(0, full.length, ...full.filter(x => x.added >= top / 2));
+            }
+            full.sort((a, b) => a.buyN - b.buyN || (ext ? b.gain - a.gain || b.added - a.added : (a.count - a.crossovers) - (b.count - b.crossovers)));
             const bestX = full[0], need = bestX.count - (bestX.crossovers || 0);
-            const limit = need > gopts.maxPieces ? ` set Max pieces to at least ${need}${K > 1 ? ' (per track)' : ''}` : '';
+            const limit = !ext && need > gopts.maxPieces ? ` set Max pieces to at least ${need}${K > 1 ? ' (per track)' : ''}` : '';
             let adv;
             if (!bestX.buyN) adv = `Your pieces can do it:${limit}.`;
-            else adv = `To use the whole table, add ${bestX.buy.map(([id, n]) => `${n}× ${names[id] || id}`).join(', ')}${limit ? ', and' + limit : ''}.`;
-            this.gen = null; btn.textContent = 'Find layouts';
+            else adv = `To ${ext ? 'extend it' : 'use the whole table'}, add ${bestX.buy.map(([id, n]) => `${n}× ${names[id] || id}`).join(', ')}${limit ? ', and' + limit : ''}.`;
+            this.gen = null; btn.textContent = idle;
             prog.textContent = `${before} ${adv} Layouts that would work are shown below, fewest extra pieces first` +
               (bestX.buyN ? '; loading one lists what to buy in the status panel.' : '.');
-            if (need > gopts.maxPieces) {
+            if (!ext && need > gopts.maxPieces) {
               const set = document.createElement('button');
               set.textContent = `Set Max pieces to ${need}`; set.className = 'link-btn';
               set.onclick = () => { $('gMax').value = need; $('gMax').dispatchEvent(new Event('change')); set.remove(); };
@@ -1373,6 +1431,7 @@
         meta.innerHTML = `${r.count - (r.crossovers || 0)} pieces${lanes > 2 ? ` × ${lanes / 2} tracks` : ''} · ${E.fmtFt(Math.round(r.length))}` +
           (r.crossovers ? ' · <span class="tag">figure-8</span>' : '') +
           (r.bridges ? ` · <span class="tag">${r.bridges > 1 ? r.bridges + ' bridges' : 'bridge'}</span>` : '') +
+          (r.added !== undefined ? ` · <span class="tag full">+${E.fmtFt(Math.max(0, Math.round(r.added)))}</span>${r.gain ? ` · ${r.gain}" new space` : ''}` : '') +
           (r.buy ? (r.buyN ? ` · <span class="tag miss" title="${esc('Buy ' + r.buy.map(([id, n]) => `${n}× ${byId[id] ? byId[id].name : id}`).join(', '))}">needs ${r.buyN} more</span>` : ' · <span class="tag full">your pieces</span>') : '') +
           (r.cover && r.cover.total && !r.buy ? (r.cover.missed.length ? ` · <span class="tag miss" title="${esc('Misses ' + r.cover.missed.join(', '))}">misses ${r.cover.missed.length}</span>`
             : ' · <span class="tag full">whole table</span>') : '');
@@ -1476,6 +1535,7 @@
         this.commit();
       };
 
+      $('gExtend').onclick = () => this.extendLayout();
       $('gRun').onclick = () => this.runGenerator();
       this.bindView3d();
       const hints = {
@@ -1484,7 +1544,7 @@
         length: 'Uses as much track length as it can; shorter layouts are skipped as longer ones turn up.',
       };
       // Remember the generator options between visits.
-      const gIds = ['gGoal', 'gTime', 'gMin', 'gMax', 'gTerm', 'gCross', 'gBridges', 'gTermAt', 'gTermWithin', 'gTermPoint', 'gTermEdge', 'gCover'];
+      const gIds = ['gGoal', 'gTime', 'gMin', 'gMax', 'gTerm', 'gCross', 'gBridges', 'gTermAt', 'gTermWithin', 'gTermPoint', 'gTermEdge', 'gCover', 'gExtBridges'];
       try {
         const g = JSON.parse(localStorage.getItem('slotcar-designer-gen') || '{}');
         for (const id of gIds) if (id in g) { if ($(id).type === 'checkbox') $(id).checked = g[id]; else $(id).value = g[id]; }

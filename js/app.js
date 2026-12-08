@@ -802,6 +802,7 @@
       $('v3dReset').onclick = () => { this.view3d.resetView(); this.syncView3dUI(); };
       $('v3dPlay').onclick = () => { this.view3d.ride.playing = !this.view3d.ride.playing; this.syncView3dUI(); };
       $('v3dLane').onchange = e => { this.view3d.ride.lane = +e.target.value; this.view3d.buildRidePath(); this.view3d.dirty = true; };
+      $('v3dAnchors').onchange = e => this.view3d.setShowAnchors(e.target.checked);
       $('v3dSpeed').oninput = e => { this.view3d.ride.speed = +e.target.value; this.syncView3dUI(); };
     },
     setView3d(on) { this.setView(on ? '3d' : '2d'); },
@@ -837,6 +838,8 @@
       $('v3dRide').disabled = !canRide;
       $('v3dRide').title = canRide ? 'Ride along a lane at car height' : 'Add some track to ride along';
       $('v3dRideCtl').style.display = ride ? '' : 'none';
+      $('v3dAnchorsL').hidden = !(this.state.table.anchors || []).length;
+      $('v3dAnchors').checked = v.showAnchors;
       const sel = $('v3dLane'), n = v.laneCount();
       if (sel.options.length !== n) sel.innerHTML = Array.from({ length: n }, (_, i) => `<option value="${i}">${i + 1}</option>`).join('');
       sel.value = String(v.ride.lane);

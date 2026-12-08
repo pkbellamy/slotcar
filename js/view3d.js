@@ -20,6 +20,15 @@
       this.active = false; this.mode = 'orbit';
       this.orbit = null; this.ride = { lane: 0, playing: true, speed: 40, s: 0, path: null };
       this.dirty = true; this.last = 0;
+      this.showAnchors = true;
+      try { const v = JSON.parse(localStorage.getItem('slotcar-designer-3d') || '{}'); if (v.anchors === false) this.showAnchors = false; } catch (e) { /* ignore */ }
+    }
+
+    setShowAnchors(on) {
+      this.showAnchors = !!on;
+      try { localStorage.setItem('slotcar-designer-3d', JSON.stringify({ anchors: this.showAnchors })); } catch (e) { /* ignore */ }
+      if (this.anchorGroup) this.anchorGroup.visible = this.showAnchors;
+      this.dirty = true;
     }
 
     // Create the renderer on first use. Returns false if WebGL is unavailable.
@@ -90,7 +99,10 @@
       const THREE = root.THREE;
       for (const o of this.group.children.slice()) {
         this.group.remove(o);
-        o.traverse(m => { if (m.geometry) m.geometry.dispose(); if (m.material) m.material.dispose(); });
+        o.traverse(m => {
+          if (m.geometry) m.geometry.dispose();
+          if (m.material) { if (m.material.map) m.material.map.dispose(); m.material.dispose(); }
+        });
       }
       const app = this.app, table = T.normalize(app.state.table), comp = app.computed;
       const tb = T.bounds(table);
@@ -158,6 +170,11 @@
           add(new THREE.BoxGeometry(1, pr.len || G.TRACK.width + 1.2, pr.z), pierMat, pr.x, pr.y, pr.z / 2, (pr.h + (pr.rot || 0)) * DEG);
         }
       }
+      // Table anchors: markings on the felt, a prop and a label for each.
+      this.anchorGroup = this.anchorsMesh(table, comp.result);
+      this.anchorGroup.visible = this.showAnchors;
+      this.group.add(this.anchorGroup);
+
       // Raised track that can't be supported: a red ball under it.
       const warnMat = new THREE.MeshStandardMaterial({ color: '#ff4d4d', emissive: '#7a1010' });
       for (const u of comp.analysis.unsupportedAt || []) add(new THREE.SphereGeometry(0.9, 16, 12), warnMat, u.x, u.y, Math.max(0.9, u.z - 0.9), 0);
@@ -242,6 +259,126 @@
       const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.05, side: THREE.DoubleSide }));
       m.castShadow = true; m.receiveShadow = true;
       return m;
+    }
+
+    // ---- Anchors -------------------------------------------------------------------
+
+    // Each anchor as in the 2D view: a translucent disc and a ring in its kind's color
+    // (dashed for Touch, hatched for Avoid), plus a prop: a flag for Touch, a hill for
+    // Encircle, a post for Avoid. Anchors the layout misses get an orange dashed ring.
+    // Labels (A1, A2, ...) float above and are drawn over everything.
+    anchorsMesh(table, res) {
+      const THREE = root.THREE, E = root.SlotEditor;
+      const grp = new THREE.Group();
+      const anchors = table.anchors || [];
+      if (!anchors.length) return grp;
+      const COL = (E && E.ANCHOR_COLOR) || { touch: '#5cb8ff', encircle: '#c792ff', avoid: '#ff6b6b' };
+      const use = this.app.tableUse && this.app.tableUse();
+      const missed = new Set(use && use.meas ? use.meas.missed.filter(x => x.anchor !== undefined).map(x => x.anchor) : []);
+      const Z = 0.03;
+      // Track centre-line points, to keep a flag pole off the track.
+      const pts = [];
+      for (const p of res.placed || []) {
+        const n = Math.max(1, Math.ceil(G.pieceLength(p.def) / 1));
+        for (let i = 0; i <= n; i++) { const q = G.pointAt(p.pose, p.def, p.dir, i / n, 0); pts.push([q.x, q.y]); }
+      }
+      const clear = (x, y) => { let d = Infinity; for (const [px, py] of pts) d = Math.min(d, Math.hypot(px - x, py - y)); return d; };
+      const half = G.TRACK.width * Math.max(1, (res.K || 1)) / 2 + 1;
+      const lines = (arr, color, opacity) => {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+        return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color, transparent: opacity < 1, opacity }));
+      };
+      const circle = (x, y, r, dash, gap) => {   // segments of a circle; dash/gap in inches (0: solid)
+        const arr = [], n = Math.max(24, Math.ceil(2 * Math.PI * r / 0.5));
+        for (let i = 0; i < n; i++) {
+          const a0 = (i / n) * 2 * Math.PI, a1 = ((i + 1) / n) * 2 * Math.PI, s = r * (a0 + a1) / 2;
+          if (dash && (s % (dash + gap)) > dash) continue;
+          arr.push(x + r * Math.cos(a0), y + r * Math.sin(a0), Z, x + r * Math.cos(a1), y + r * Math.sin(a1), Z);
+        }
+        return arr;
+      };
+      const solid = (geo, color, x, y, z) => {
+        const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.8 }));
+        m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true;
+        grp.add(m); return m;
+      };
+
+      anchors.forEach((a, k) => {
+        const col = COL[a.kind] || '#cccccc', r = a.r;
+        // Disc and ring.
+        const disc = new THREE.Mesh(new THREE.CircleGeometry(r, 48), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.2, depthWrite: false }));
+        disc.position.set(a.x, a.y, Z - 0.01);
+        grp.add(disc);
+        const ring = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.1, r - 0.25), r + 0.25, 64), new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide }));
+        if (a.kind === 'touch') grp.add(lines(circle(a.x, a.y, r, 2, 1.2), col, 1));
+        else { ring.position.set(a.x, a.y, Z); grp.add(ring); }
+        if (a.kind === 'avoid') {
+          // Diagonal hatching clipped to the circle.
+          const arr = [], step = Math.max(1.5, r / 6), u = Math.SQRT1_2;
+          for (let d = -r + step / 2; d < r; d += step) {
+            const c = Math.sqrt(r * r - d * d);   // half-chord of the line at distance d
+            const mx = a.x - d * u, my = a.y + d * u;   // foot of the perpendicular
+            arr.push(mx - c * u, my - c * u, Z, mx + c * u, my + c * u, Z);
+          }
+          grp.add(lines(arr, col, 0.7));
+        }
+        if (missed.has(k)) grp.add(lines(circle(a.x, a.y, r + 1.5, 1.5, 1), '#ffb347', 1));
+
+        // Prop.
+        let top;
+        if (a.kind === 'encircle') {
+          // A rounded hill inside the circle.
+          const R = r * 0.85, H = Math.min(R * 0.8, 10);
+          const prof = [];
+          for (let i = 0; i <= 12; i++) { const t = i / 12; prof.push(new THREE.Vector2(R * Math.sin(t * Math.PI / 2), H * Math.cos(t * Math.PI / 2))); }
+          const hill = solid(new THREE.LatheGeometry(prof.reverse(), 32), '#7d6a9c', a.x, a.y, 0);
+          hill.rotation.x = Math.PI / 2;
+          top = H;
+        } else if (a.kind === 'avoid') {
+          // A striped post.
+          const pr = Math.min(1, Math.max(0.4, r * 0.15)), H = 7;
+          for (let i = 0; i < 4; i++) {
+            const m = solid(new THREE.CylinderGeometry(pr, pr, H / 4, 16), i % 2 ? '#f2f2f2' : col, a.x, a.y, (i + 0.5) * H / 4);
+            m.rotation.x = Math.PI / 2;
+          }
+          top = H;
+        } else {
+          // A flag on a pole, at the centre unless track runs there; then at the
+          // clearest point on the ring.
+          let fx = a.x, fy = a.y;
+          if (clear(fx, fy) < half) {
+            let best = -1;
+            for (let i = 0; i < 24; i++) {
+              const ang = (i / 24) * 2 * Math.PI, x = a.x + r * Math.cos(ang), y = a.y + r * Math.sin(ang), d = clear(x, y);
+              if (d > best) { best = d; fx = x; fy = y; }
+            }
+          }
+          const H = 8;
+          const pole = solid(new THREE.CylinderGeometry(0.15, 0.15, H, 8), '#d8dde3', fx, fy, H / 2);
+          pole.rotation.x = Math.PI / 2;
+          const flag = new THREE.Mesh(new THREE.PlaneGeometry(3, 2), new THREE.MeshStandardMaterial({ color: col, side: THREE.DoubleSide, roughness: 0.7 }));
+          flag.position.set(fx + 1.5, fy, H - 1); flag.rotation.x = Math.PI / 2;
+          flag.castShadow = true;
+          grp.add(flag);
+          a = Object.assign({}, a, { x: fx, y: fy });
+          top = H;
+        }
+
+        // Label.
+        const label = `A${k + 1}`, cv = document.createElement('canvas');
+        cv.width = 128; cv.height = 64;
+        const cx = cv.getContext('2d');
+        cx.font = '600 40px system-ui, sans-serif'; cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.lineWidth = 8; cx.strokeStyle = 'rgba(0,0,0,0.75)'; cx.strokeText(label, 64, 34);
+        cx.fillStyle = missed.has(k) ? '#ffb347' : col; cx.fillText(label, 64, 34);
+        const tex = new THREE.CanvasTexture(cv);
+        const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, sizeAttenuation: false }));
+        // A fixed size on screen, drawn over everything.
+        sp.scale.set(0.064, 0.032, 1); sp.position.set(a.x, a.y, top + 2.5); sp.renderOrder = 10;
+        grp.add(sp);
+      });
+      return grp;
     }
 
     // ---- Ride along a lane -----------------------------------------------------

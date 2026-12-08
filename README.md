@@ -33,7 +33,7 @@ the folder with any static server, e.g. `python3 -m http.server`.
   its radius), **Encircle** (the loop must go around it, clear of its radius: a
   mountain, a building) and **Avoid** (no track inside: scenery, a support post)
   points. Drag to move, the ◆ handle sets the radius, and the properties panel
-  gives kind, position and radius. Anchors are drawn in the 2D view and on
+  gives kind, position and radius. Anchors are drawn in the 2D and 3D views and on
   thumbnails; track inside an avoid or encircle circle turns red and is flagged.
 - **Inventory**: quantity owned for each piece, live "used / owned" counts, and
   custom straights or curves (any length, radius, angle).
@@ -125,7 +125,10 @@ the folder with any static server, e.g. `python3 -m http.server`.
 - **3D view**: the 2D | 3D switch on the toolbar shows the layout in 3D (view
   only; switch back to 2D to edit). The table, track (rails, slots, colored
   edges), bridges at true height and support piers are drawn with shadows;
-  problem pieces are tinted as in 2D. **Orbit**: drag to rotate, right-drag or
+  problem pieces are tinted as in 2D. Table anchors appear as colored rings on the
+  felt with a prop (a flag for Touch, a hill for Encircle, a striped post for Avoid)
+  and an A1, A2, ... label; ones the layout misses get an orange ring. The
+  **Anchors** checkbox hides them (remembered). **Orbit**: drag to rotate, right-drag or
   Shift-drag to pan, scroll to zoom, Reset view to start over. **Ride**: the
   camera travels a chosen lane at car height; play/pause, a speed slider (or
   scroll), drag to look around, double-click to look ahead again.

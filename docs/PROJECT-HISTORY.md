@@ -152,6 +152,10 @@ Each step below was a user request; the commit is in brackets.
     and search for an extension with spare pieces, over or under the existing
     track with its heights kept; a parts advisor when nothing fits. See
     [LAYOUT-EXTEND-DESIGN.md](LAYOUT-EXTEND-DESIGN.md).
+20. **Anchors in 3D**. Rings and discs on the felt as in 2D (dashed Touch, hatched
+    Avoid), a prop for each (a flag, moved off the track if it runs over the centre;
+    a hill; a striped post), on-screen-size labels drawn over everything, an orange
+    ring for missed anchors, and an Anchors checkbox in the 3D toolbar.
 
 ### Questions answered along the way (no code change)
 

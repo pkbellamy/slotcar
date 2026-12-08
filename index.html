@@ -98,7 +98,7 @@
         click a part to select it (Shift adds more) · drag to move · yellow handles: <b>■</b> resize, <b>◯</b> rotate (15° steps), <b>◆</b> corner or circle radius, polygon points (double-click removes, drag <b>+</b> to add) · <b>Touch / Encircle / Avoid</b> anchors: drag to move, <b>◆</b> sets the radius ·
         snaps to the grid and other parts, <kbd>Alt</kbd> for free · <kbd>←</kbd><kbd>↑</kbd><kbd>→</kbd><kbd>↓</kbd> nudge · <kbd>Ctrl</kbd>+<kbd>D</kbd> duplicate · <kbd>Del</kbd> delete · your track shows faintly</p>
       <p class="hint footer-hint" id="hint2d">Click a piece to select it · drag track to move the layout · drag empty space to pan · scroll to zoom ·
-        <kbd>Del</kbd> remove · <kbd>F</kbd> flip curve · <kbd>←</kbd><kbd>→</kbd> select prev/next · <kbd>Esc</kbd> deselect (add at end) · <kbd>PgUp</kbd><kbd>PgDn</kbd> raise/lower joint</p>
+        Shift-click a second piece to select a range · <kbd>Del</kbd> remove (leaves a gap; click a gap's dashed line to add pieces there) · <kbd>F</kbd> flip curve · <kbd>←</kbd><kbd>→</kbd> select prev/next · <kbd>Esc</kbd> deselect (add at end) · <kbd>PgUp</kbd><kbd>PgDn</kbd> raise/lower joint</p>
     </section>
 
     <aside id="right">
@@ -186,6 +186,11 @@
           <label class="check" title="The extension may cross over your track (or under raised parts of it); your track's heights are kept"><input id="gExtBridges" type="checkbox" checked> Allow new bridges</label>
         </div>
         <p class="hint" id="gExtHint"></p>
+        <div class="row ext-row" id="gFillRow" hidden>
+          <button id="gFill" title="Search for pieces that connect the two ends of the gap, using spare pieces">Fill gap</button>
+          <button id="gFillMore" title="Fill the gap with more track: a full 360° loop and at least one bridge, into unused table space">Fill with more detail</button>
+        </div>
+        <p class="hint" id="gFillHint" hidden></p>
         <p class="hint" id="gProgress"></p>
         <div id="gResults"></div>
       </section>

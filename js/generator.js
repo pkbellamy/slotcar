@@ -90,7 +90,7 @@
     const settings = { maxGrade: opts.maxGrade || G.DEFAULT_SETTINGS.maxGrade, clearance: opts.clearance || G.DEFAULT_SETTINGS.clearance };
     const nSections = table.parts.filter(p => p.op !== 'cut').length;
     // Extending a layout: up to 2 new crossings, wherever they are.
-    const maxBridges = opts.extend ? (opts.extend.bridges ? 2 : 0) : Math.max(0, Math.min(nSections, opts.maxBridges | 0));
+    const maxBridges = opts.extend ? (opts.extend.bridges || opts.extend.fill === 'more' ? 2 : 0) : Math.max(0, Math.min(nSections, opts.maxBridges | 0));
     const H = settings.clearance, gr = (settings.maxGrade / 100) * 0.98;
     const rampLen = H <= gr * EASE ? (2 * H) / gr : H / gr + EASE;
     // Height of a ramp at distance d from the end of a bridge's level top.
@@ -597,9 +597,15 @@
             if (dx * dx + dy * dy >= minD2) continue;
             if (nearStart && ss[j] < ARC_GAP && qx * qx + qy * qy < ARC_GAP * ARC_GAP) continue;
             if (mode !== 'b') return 0; // collision
-            if (ext && sOwn[j] >= extP) return 0; // an extension may not cross itself
-            // ...and needs room for ramps from where it leaves the kept track and back to it.
-            if (ext && (qs - sLen[extP] < rampLen + 6 || qx * qx + qy * qy < (rampLen + 6) ** 2)) return 0;
+            // An extension may not cross itself; a fill with More detail may (its loop).
+            if (ext && sOwn[j] >= extP && ext.fill !== 'more') return 0;
+            // ...and needs room for ramps from where it leaves the kept track and back to it,
+            // unless it passes under kept track raised well above that end.
+            // (A fill's own crossing is checked when its heights are worked out.)
+            if (ext && sOwn[j] < extP) {
+              const nearA = qs - sLen[extP] < rampLen + 6, nearB = qx * qx + qy * qy < (rampLen + 6) ** 2;
+              if ((nearA || nearB) && !(ext.zLow[sOwn[j]] >= H + Math.max(nearA ? ext.zA : 0, nearB ? ext.zB : 0) - 0.01)) return 0;
+            }
             // Bridge mode: allowed if it crosses steeply, far enough along the track for
             // a ramp, at an existing crossing or as a new one within the limit.
             const da = Math.abs(G.normDeg(r.hs[k] - sh[j])) % 180;
@@ -792,20 +798,23 @@
     // Every restart keeps the layout except a window of 4-12 pieces, lays the kept
     // pieces as a fixed prefix (in place, heights kept) and searches a new path for
     // the gap. Heights of the new path are worked out when it closes.
-    let prefixing = false, extP = 0, extWin = null;
+    let prefixing = false, extP = 0, extWin = null, curlAt = Infinity, curlD = -1;
     const EXT_MIN = 4, EXT_MAX = 12;   // pieces taken out at the break
+    // Filling a gap (docs/GAP-FILL-DESIGN.md) is an extension with nothing cut: the
+    // chain from the gap's far end round to its near end is the fixed prefix.
     function initExtend() {
-      const e = opts.extend, base = e.pieces || [];
+      const e = opts.extend, base = e.pieces || [], fill = e.fill || null;
       const di = Object.fromEntries(defs.map((d, i) => [d.id, i])), dm = Object.fromEntries(defs.map(d => [d.id, d]));
-      if (base.length < 4) return { error: 'There is no layout to extend: build or load a closed loop first.' };
+      if (base.length < (fill ? 2 : 4)) return { error: fill ? 'There is too little track to fill a gap in.' : 'There is no layout to extend: build or load a closed loop first.' };
       if (base.some(p => di[p.defId] === undefined)) return { error: 'The layout uses a piece that isn\'t in your inventory (or you own none).' };
       const res = G.computeAll({ start: e.start, pieces: base }, dm, K * 2);
-      if (!res.closed) return { error: 'The layout must be a closed loop to extend it.' };
+      if (!fill && !res.closed) return { error: 'The layout must be a closed loop to extend it.' };
+      if (fill && res.closed) return { error: 'There is no gap to fill: the loop is closed.' };
       for (const [id, u] of Object.entries(res.used)) if (!dm[id] || u > dm[id].owned) return { error: 'The layout already uses more pieces than you own: fix that first.' };
       if (res.missing.size) return { error: 'The outer tracks need curves that aren\'t in your inventory: fix that first.' };
       const an = G.analyze(res, table, settings);
       if (an.off.size || an.overlap.size || an.steep.size || an.unlevel.size || an.unpaired.size || an.unsupported.size || (an.blocked && an.blocked.size)) {
-        return { error: 'Fix the layout\'s problems first (see Checks in the status panel), then extend it.' };
+        return { error: `Fix the layout's problems first (see Checks in the status panel), then ${fill ? 'fill the gap' : 'extend it'}.` };
       }
       const placed = res.base.placed, n = placed.length;
       let T0 = 0;
@@ -835,7 +844,7 @@
           }
         }
       }
-      const at = Number.isInteger(e.at) && e.at >= 0 && e.at < n ? e.at : -1;
+      const at = fill ? n - 1 : Number.isInteger(e.at) && e.at >= 0 && e.at < n ? e.at : -1;
       // Without a chosen piece, break next to the unused space: pieces by distance to it.
       let near = null;
       if (at < 0 && space) {
@@ -843,8 +852,13 @@
           .filter(([, d]) => isFinite(d)).sort((x, y) => x[1] - y[1]).map(([k]) => k);
         near = near.slice(0, Math.max(3, Math.ceil(near.length / 4)));
       }
+      // A loop's total turn is a multiple of 360 (0 or 720 need a crossing). A fill
+      // may close with any of them; More detail only where the new path turns a
+      // full 360 more than the least it could (a loop in it).
+      const totals = [-720, -360, 0, 360, 720], F0 = Math.min(...totals.map(o => Math.abs(o - T0)));
+      const turns = !fill ? null : fill === 'more' ? totals.filter(o => Math.abs(o - T0) >= F0 + 359) : totals;
       return { n, pieces: base.map(p => ({ ...p })), start: { ...e.start }, placed, T0, space, at, near, di, dm, onTrack, across: new Map(), acrossT: null,
-        baseLen: res.base.length, tries: 0, fails: 0 };
+        baseLen: res.base.length, tries: 0, fails: 0, fill, turns, startZ: +e.start.z || 0 };
     }
     // Space on the far side of the existing track from piece c: clear cells that are
     // much farther to walk to without crossing the track than with it. Shares one
@@ -892,6 +906,7 @@
       // chosen piece that keeps the terminal and
       // doesn't split a crossover's two passes (a few tries).
       let c, w, a, b, cut = null;
+      if (e.fill) { c = n - 1; w = 0; a = 0; b = 0; cut = new Set(); }
       for (let t = 0; t < 12 && !cut; t++) {
         c = e.at >= 0 ? e.at : e.near ? e.near[(Math.random() * e.near.length) | 0] : (Math.random() * n) | 0;
         w = Math.min(n - 3, EXT_MIN + ((Math.random() * (EXT_MAX - EXT_MIN + 1)) | 0));
@@ -909,7 +924,7 @@
       S.x = p0.x; S.y = p0.y; setHeading(p0.h);
       mode = maxBridges ? 'b' : 'loop';
       // A path that crosses the loop once turns 360° more or less in all (a curl or a figure-8).
-      extTarget = [{ x: 0, y: 0, turns: maxBridges ? [e.T0, e.T0 - 360, e.T0 + 360] : [e.T0] }];
+      extTarget = [{ x: 0, y: 0, turns: e.turns || (maxBridges ? [e.T0, e.T0 - 360, e.T0 + 360] : [e.T0]) }];
       maxChain = maxPieces;
       vis[0] = REACH ? cover.maskAt(S.x, S.y) : 0;
       for (const q of reachTargets) q.home = cover.distAt(q, S.x, S.y);
@@ -917,14 +932,20 @@
       plan = e.space ? [e.space] : [];
       // Most restarts must reach the unused space; the rest may stay close. With
       // bridges, a third aim for space on the far side of the track instead.
-      seedNeed = e.space && Math.random() < 0.7 ? e.space.bit : 0;
-      const across = maxBridges && Math.random() < 0.35 ? acrossFrom(c) : null;
+      seedNeed = e.space && e.fill !== 'plain' && Math.random() < 0.7 ? e.space.bit : 0;
+      if (e.fill === 'plain') plan = [];
+      // (More detail: most restarts cross the track, which turns a full loop more.)
+      const across = maxBridges && e.fill !== 'plain' && Math.random() < (e.fill === 'more' ? 0.6 : 0.35) ? acrossFrom(c) : null;
       if (across) { plan = [across]; seedNeed = across.bit; e.acrossN = (e.acrossN || 0) + 1; }
       const depthOf = new Map();
       let d = 0;
+      // Heights at the gap's two ends, and each kept piece's lowest point (by depth).
+      e.zA = +e.pieces[(a - 1 + n) % n].z || 0; e.zB = e.fill ? e.startZ : +e.pieces[(b - 1 + n) % n].z || 0;
+      e.zLow = [];
       prefixing = true;
       for (let k = 0; k < n - w; k++) {
         const i = (b + k) % n, p = e.pieces[i], pl = e.placed[i];
+        e.zLow[d] = Math.min(pl.z0, pl.z1);
         const mv = { i: e.di[p.defId], dir: pl.dir };
         const partner = pl.partner >= 0 && depthOf.has(pl.partner) ? depthOf.get(pl.partner) : -1;
         if (place(d, mv, partner) !== 2) { prefixing = false; e.fails++; return false; }
@@ -934,13 +955,62 @@
       prefixing = false;
       extP = d; extWin = { a, w, b };
       depth = d;
+      // More detail: the search lays a curl (a loop that crosses itself) once the new
+      // path is this long (see stepOnce).
+      curlAt = e.fill === 'more' ? Math.random() * 72 : Infinity; curlD = -1;
       tryClosingTails(depth);
       orders[depth] = orderAt(depth); idx[depth] = 0;
       return true;
     }
+    // A curl from depth d, fixed like the prefix: a short lead-in, curves through
+    // 270°, straights across the lead-in (the crossing: the curl rises over its own
+    // way in) and 90° more, all one way. Returns the depth after it, or d if it
+    // didn't fit.
+    function placeCurl(d) {
+      const dir = Math.random() < 0.5 ? 1 : -1, d0 = d;
+      const straights = moves.filter(m => defs[m.i].kind === 'straight' && !defs[m.i].terminal);
+      const curves = moves.filter(m => defs[m.i].kind === 'curve' && m.dir === dir && 90 % defs[m.i].angle === 0);
+      if (!straights.length || !curves.length) return d;
+      const lay = mv => { if (place(d, mv, -1) !== 2) return false; orders[d] = []; idx[d] = 0; d++; return true; };
+      // `len` inches of pieces from `pool` (any that fit on the table).
+      const run = (pool, len) => {
+        let got = 0;
+        for (let t = 0; t < 24 && got < len; t++) {
+          const mv = pool[(Math.random() * pool.length) | 0];
+          if (!canTake(mv)) continue;
+          if (lay(mv)) got += lengths[mv.i];
+        }
+        return got >= len;
+      };
+      // `deg` degrees of curves, one size where enough are left (mixed otherwise).
+      const turnBy = deg => {
+        let left = deg, cv = null;
+        for (let t = 0; t < 24 && left > 0.01; t++) {
+          if (!cv || !canTake(cv) || defs[cv.i].angle > left + 0.01) {
+            const ok = curves.filter(m => canTake(m) && defs[m.i].angle <= left + 0.01);
+            if (!ok.length) return false;
+            cv = ok[(Math.random() * ok.length) | 0];
+          }
+          if (!lay(cv)) return false;
+          left -= defs[cv.i].angle;
+        }
+        return left <= 0.01;
+      };
+      const W = G.TRACK.width * K, R = Math.max(...curves.map(m => defs[m.i].radius));
+      // Lead-in, if the new path is still short: clear of the gap's joint, and long
+      // enough to get down to the table.
+      const lead = W + 3 + ext.zA / gr - (sLen[d] - sLen[extP]);
+      let ok = lead <= 0 || run(moves.filter(m => !defs[m.i].terminal), lead);
+      if (ok) ok = turnBy(270);
+      if (ok) ok = run(straights, R + W + 2 + Math.random() * 9);
+      if (ok) ok = turnBy(90);
+      if (!ok) { undoCounts(d0, d); return d0; }
+      return d;
+    }
     // Heights for the new pieces (indexes from P on) of `pieces`, kept pieces keeping
     // theirs: ramps at the max grade down from both ends of the gap and from each
-    // crossing, which the new path passes over (or under raised track). Returns the
+    // crossing. The new path passes over kept track (or under raised track); where it
+    // crosses itself (a fill's loop), one pass rises over the other. Returns the
     // candidate piece lists, simplest first.
     function extHeights(pieces, P, zA, zB) {
       const res = G.computeAll({ start: { x: S.x, y: S.y, h: S.h }, pieces }, ext.dm, K * 2);
@@ -958,7 +1028,7 @@
           else fresh.push({ x: q.x, y: q.y, s: sAt[p.index] + bl * (k / m) });
         }
       }
-      const W = G.TRACK.width + 0.2, hits = [];
+      const W = G.TRACK.width + 0.2, hits = [], selfHits = [];
       for (const f of fresh) {
         let zMax = -1, zMin = Infinity;
         for (const q of kept) {
@@ -967,36 +1037,53 @@
           if ((q.x - f.x) ** 2 + (q.y - f.y) ** 2 < W * W) { zMax = Math.max(zMax, q.z); zMin = Math.min(zMin, q.z); }
         }
         if (zMax >= 0) hits.push({ s: f.s, zMax, zMin });
+        if (ext.fill) for (const g of fresh) {
+          if (g.s > f.s - 2 * W && g.s < f.s + 2 * W) continue;
+          if (g.s > f.s && (g.x - f.x) ** 2 + (g.y - f.y) ** 2 < W * W) selfHits.push([f.s, g.s]);
+        }
       }
       hits.sort((x, y) => x.s - y.s);
-      const spans = [];
-      for (const h of hits) {
-        const sp = spans[spans.length - 1];
-        if (sp && h.s - sp.s1 < 4) { sp.s1 = h.s; sp.zMax = Math.max(sp.zMax, h.zMax); sp.zMin = Math.min(sp.zMin, h.zMin); }
-        else spans.push({ s0: h.s, s1: h.s, zMax: h.zMax, zMin: h.zMin });
+      const merge = (list, key) => {
+        const out = [];
+        for (const h of list) {
+          const sp = out[out.length - 1];
+          if (sp && h.s - sp.s1 < 4) { sp.s1 = h.s; key(sp, h); } else out.push({ s0: h.s, s1: h.s, ...h });
+        }
+        return out;
+      };
+      const spans = merge(hits, (sp, h) => { sp.zMax = Math.max(sp.zMax, h.zMax); sp.zMin = Math.min(sp.zMin, h.zMin); });
+      // Self-crossings: the two passes of each, merged by the first pass.
+      const selfs = [];
+      selfHits.sort((x, y) => x[0] - y[0]);
+      for (const [a, b] of selfHits) {
+        const c = selfs.find(x => a - x.a1 < 4 && Math.abs(b - x.b1) < 4 + W);
+        if (c) { c.a1 = Math.max(c.a1, a); c.b0 = Math.min(c.b0, b); c.b1 = Math.max(c.b1, b); }
+        else selfs.push({ a0: a, a1: a, b0: b, b1: b });
       }
-      if (spans.length > Math.max(maxBridges, 0)) return [];
+      if (spans.length + selfs.length > Math.max(maxBridges, 0)) return [];
       // Level across whole pieces: heights are set at joints and run straight between.
       const ends = [];
       for (let k = P; k < base.length; k++) ends.push([sAt[k], sAt[k] + G.pieceLength(base[k].def)]);
-      for (const sp of spans) {
-        const a0 = sp.s0 - G.TRACK.width, a1 = sp.s1 + G.TRACK.width;
-        sp.s0 = Math.max(0, ...ends.filter(([u, v]) => v > a0 && u <= a0).map(([u]) => u), 0);
-        sp.s1 = Math.min(L, ...ends.filter(([u, v]) => u < a1 && v >= a1).map(([, v]) => v), L);
+      const level = (s0, s1) => {
+        const a0 = s0 - G.TRACK.width, a1 = s1 + G.TRACK.width;
         const inner = ends.filter(([u, v]) => v > a0 && u < a1);
-        if (inner.length) { sp.s0 = Math.min(...inner.map(([u]) => u)); sp.s1 = Math.max(...inner.map(([, v]) => v)); }
-      }
+        if (inner.length) return [Math.min(...inner.map(([u]) => u)), Math.max(...inner.map(([, v]) => v))];
+        return [Math.max(0, a0), Math.min(L, a1)];
+      };
+      for (const sp of spans) [sp.s0, sp.s1] = level(sp.s0, sp.s1);
+      const sides = selfs.map(c => [level(c.a0, c.a1), level(c.b0, c.b1)]);
       const g = gr, out = [];
-      for (let mask = 0; mask < 1 << spans.length; mask++) {
-        // Bit set: pass under (only below track raised at least the clearance).
+      const dist = (s, [u, v]) => (s < u ? u - s : s > v ? s - v : 0);
+      const nS = spans.length, nC = sides.length;
+      for (let mask = 0; mask < 1 << (nS + nC); mask++) {
+        // Kept crossings, bit set: pass under (only below track raised at least the
+        // clearance). Self-crossings, bit set: the second pass is the upper one.
         if (spans.some((sp, c) => (mask >> c) & 1 && sp.zMin < H)) continue;
+        const ups = sides.map((sd, c) => sd[(mask >> (nS + c)) & 1]), lows = sides.map((sd, c) => sd[1 - ((mask >> (nS + c)) & 1)]);
         const z = s => {
           let v = Math.max(0, zA - g * s, zB - g * (L - s));
-          spans.forEach((sp, c) => {
-            if ((mask >> c) & 1) return;
-            const dd = s < sp.s0 ? sp.s0 - s : s > sp.s1 ? s - sp.s1 : 0;
-            v = Math.max(v, sp.zMax + H - g * dd);
-          });
+          spans.forEach((sp, c) => { if (!((mask >> c) & 1)) v = Math.max(v, sp.zMax + H - g * dist(s, [sp.s0, sp.s1])); });
+          for (const u of ups) v = Math.max(v, H - g * dist(s, u));
           return v;
         };
         if (Math.abs(z(0) - zA) > 0.02 || Math.abs(z(L) - zB) > 0.02) continue;
@@ -1005,8 +1092,14 @@
           if (!((mask >> c) & 1)) return;
           for (let s = sp.s0; s <= sp.s1 && ok; s += 1) if (z(s) > sp.zMin - H + 0.01) ok = false;
         });
+        // Each self-crossing: the lower pass clears the upper one.
+        ups.forEach((u, c) => {
+          let top = Infinity;
+          for (let s = u[0]; s <= u[1]; s += 1) top = Math.min(top, z(s));
+          for (let s = lows[c][0]; s <= lows[c][1] && ok; s += 1) if (z(s) > top - H + 0.01) ok = false;
+        });
         if (!ok) continue;
-        out.push({ bridges: spans.length - 0, pieces: pieces.map((p, k) => {
+        out.push({ bridges: nS + nC, pieces: pieces.map((p, k) => {
           if (k < P) return { ...p };
           const v = k === pieces.length - 1 ? zB : Math.round(z(sAt[k] + G.pieceLength(base[k].def)) * 100) / 100;
           const q = { defId: p.defId, dir: p.dir };
@@ -1023,12 +1116,13 @@
       const pieces = [];
       for (let k = 0; k < n - w; k++) pieces.push({ ...e.pieces[(b + k) % n] });
       for (const m of s.slice(P)) pieces.push({ defId: defs[m.i].id, dir: m.dir });
-      const zA = +e.pieces[(a - 1 + n) % n].z || 0, zB = +e.pieces[(b - 1 + n) % n].z || 0;
+      const zA = +e.pieces[(a - 1 + n) % n].z || 0, zB = e.fill ? e.startZ : +e.pieces[(b - 1 + n) % n].z || 0;
       for (const cand of extHeights(pieces, P, zA, zB)) {
         const start = { x: S.x, y: S.y, h: S.h };
         const res = G.computeAll({ start, pieces: cand.pieces }, e.dm, K * 2);
         if (!res.closed || res.missing.size) continue;
-        if (res.base.length - e.baseLen < 3) return; // not an extension: the gap refilled much as it was
+        if (!e.fill && res.base.length - e.baseLen < 3) return; // not an extension: the gap refilled much as it was
+        if (e.fill === 'more' && !cand.bridges) continue;  // More detail: at least one bridge
         if (Object.entries(res.used).some(([id, u]) => u > e.dm[id].owned)) continue;
         const an = G.analyze(res, table, settings);
         if (an.off.size || an.overlap.size || an.steep.size || an.unlevel.size || an.unpaired.size || an.unsupported.size || (an.blocked && an.blocked.size)) continue;
@@ -1044,13 +1138,16 @@
         // start, so that version is checked again on its own. Otherwise the layout
         // starts at the first kept piece after the break.
         let outP = cand.pieces, outS = s, outStart = start;
-        if ((n - a) % n >= w) {
-          const pos = (n - b) % n;
+        // A fill starts at the gap's far end instead: the run after the gap is then
+        // laid exactly, and the rest is off by no more than your loop's own closing
+        // tolerance (going back to your first piece would add the new joint's to it).
+        if ((n - a) % n >= w && !e.fill) {
+          const pos = (n - b) % n, st0 = e.start;
           const rp = outP.slice(pos).concat(outP.slice(0, pos));
-          const r2 = G.computeAll({ start: e.start, pieces: rp }, e.dm, K * 2);
+          const r2 = G.computeAll({ start: st0, pieces: rp }, e.dm, K * 2);
           const a2 = r2.closed && !r2.missing.size && G.analyze(r2, table, settings);
           if (a2 && !(a2.off.size || a2.overlap.size || a2.steep.size || a2.unlevel.size || a2.unpaired.size || a2.unsupported.size || (a2.blocked && a2.blocked.size))) {
-            outP = rp; outS = s.slice(pos).concat(s.slice(0, pos)); outStart = { ...e.start };
+            outP = rp; outS = s.slice(pos).concat(s.slice(0, pos)); outStart = { x: st0.x, y: st0.y, h: st0.h };
           }
         }
         const crossings = outP.some(p => p.z) && cand.bridges ? cand.bridges : 0;
@@ -1072,7 +1169,8 @@
       mode = modeCycle[restarts % modeCycle.length];
       guided = covOn && (mustAll || Math.random() < 0.5);
       extTarget = null;
-      if (ext) { guided = true; if (!extendRestart()) depth = -1; return; }
+      // (More detail: some restarts wander unguided, which finds loops more often.)
+      if (ext) { guided = ext.fill !== 'more' || Math.random() < 0.5; if (!extendRestart()) depth = -1; return; }
       // Some guided restarts reroute a near miss instead of starting afresh.
       if (guided && near.size && Math.random() < SEED_P) {
         if (seedRestart()) return;
@@ -1121,6 +1219,13 @@
       if (st === 1) record(depth, mv, sLen[depth] + lengths[mv.i]);
       if (st !== 2) return true;
       depth++;
+      // A fill with More detail: lay a curl here (its pieces have no alternatives,
+      // so backtracking takes it out again).
+      if (curlD >= depth) curlD = -1;
+      if (curlD < 0 && sLen[depth] - sLen[extP] >= curlAt && Math.random() < 0.5) {
+        const d1 = placeCurl(depth);
+        if (d1 > depth) { curlD = depth; depth = d1; }
+      }
       if (mode === 'x' && phase[depth] === 0) {
         if (tryCrossing(depth)) return true;
       } else tryClosingTails(depth);
@@ -1345,8 +1450,9 @@
       // Prefer: layouts that use more of the table first (stable, so each group keeps its order).
       if (covOn) results.sort((a, b) => (b.cover ? b.cover.met : 0) - (a.cover ? a.cover.met : 0));
       // Extending: more track in unused space first, then longer.
-      if (ext) results.sort((a, b) => b.gain - a.gain || b.length - a.length);
-      cb.done({ results, nodes, restarts, seeded, extend: ext ? { tries: ext.tries, fails: ext.fails, across: ext.acrossN || 0, space: !!ext.space, baseLength: ext.baseLen } : null, nearMisses: near.size, exhausted, best, goal, growSteps, maxBridges, elapsed: performance.now() - t0,
+      if (ext && ext.fill === 'plain') results.sort((a, b) => a.newPieces - b.newPieces || a.length - b.length);
+      else if (ext) results.sort((a, b) => b.gain - a.gain || b.length - a.length);
+      cb.done({ results, nodes, restarts, seeded, extend: ext ? { fill: ext.fill, tries: ext.tries, fails: ext.fails, across: ext.acrossN || 0, space: !!ext.space, baseLength: ext.baseLen } : null, nearMisses: near.size, exhausted, best, goal, growSteps, maxBridges, elapsed: performance.now() - t0,
         coverage: cover && cover.targets.length ? { mode: covMode, targets: cover.targets.map(t => t.label), notes: covNotes } : { mode: covMode, targets: [], notes: covNotes } });
     }
 

@@ -77,15 +77,36 @@
     return Math.abs(Math.min(d, 180 - d) - (a.def.crossAngle || 90)) < 1;
   }
 
+  // Gaps (docs/GAP-FILL-DESIGN.md): layout.breaks holds { at, x, y, h, z }, piece
+  // `at` starting at that pose and height instead of where piece at-1 ends. The
+  // pose is in the frame of layout.start, so the gaps move with the layout.
+  function breakToWorld(start, b) {
+    const h = start.h * DEG, c = Math.cos(h), s = Math.sin(h);
+    return { at: b.at, x: start.x + b.x * c - b.y * s, y: start.y + b.x * s + b.y * c, h: normDeg(start.h + b.h), z: +b.z || 0 };
+  }
+  function poseToLocal(start, q) {
+    const h = start.h * DEG, c = Math.cos(h), s = Math.sin(h), dx = q.x - start.x, dy = q.y - start.y;
+    return { x: dx * c + dy * s, y: -dx * s + dy * c, h: normDeg(q.h - start.h) };
+  }
+  function worldBreaks(layout) { return (layout.breaks || []).map(b => breakToWorld(layout.start, b)); }
+
   // Lay out a chain of pieces. Returns placed pieces, closure, heights, lane lengths
-  // and crossover pairings.
+  // and crossover pairings. opts.breaks overrides the layout's breaks (world poses).
   function computeLayout(layout, defsById, opts) {
     const placed = [];
     let pose = { x: layout.start.x, y: layout.start.y, h: layout.start.h };
     let length = 0;
+    const brk = new Map();
+    for (const b of (opts && opts.breaks) || worldBreaks(layout)) if (b.at > 0 && b.at < layout.pieces.length) brk.set(b.at, b);
+    const gaps = [];
     layout.pieces.forEach((p, index) => {
       const def = defsById[p.defId];
       if (!def) return;
+      const b = brk.get(index);
+      if (b) {
+        gaps.push({ at: index, from: pose, to: { x: b.x, y: b.y, h: b.h }, z: b.z, dist: Math.hypot(b.x - pose.x, b.y - pose.y) });
+        pose = { x: b.x, y: b.y, h: b.h };
+      }
       const end = advance(pose, def, isCurve(def) ? p.dir : 1);
       placed.push({ index, def, dir: isCurve(def) ? p.dir : 1, pose, end, s0: length, z1: +p.z || 0, partner: -1 });
       length += pieceLength(def);
@@ -93,12 +114,16 @@
     });
     const gap = Math.hypot(pose.x - layout.start.x, pose.y - layout.start.y);
     const headingErr = normDeg(pose.h - layout.start.h);
-    const closed = placed.length > 1 && gap < 0.3 && Math.abs(headingErr) < 1;
+    // The last piece meets the first (closed unless there's a gap elsewhere).
+    const seamJoined = placed.length > 1 && gap < 0.3 && Math.abs(headingErr) < 1;
+    const closed = seamJoined && !gaps.length;
 
-    // Heights: a piece starts at the height the previous one ended at. The first
-    // piece starts at the last piece's end height on a closed loop, else at table level.
+    // Heights: a piece starts at the height the previous one ended at, or at its
+    // gap's height. The first piece starts at the last piece's end height on a
+    // closed loop, else at the start height (table level unless set).
     placed.forEach((p, i) => {
-      p.z0 = i ? placed[i - 1].z1 : (closed ? placed[placed.length - 1].z1 : 0);
+      const b = brk.get(p.index);
+      p.z0 = b ? b.z : i ? placed[i - 1].z1 : (seamJoined ? placed[placed.length - 1].z1 : +layout.start.z || 0);
     });
 
     // Lane lengths (left/right of travel), including slope.
@@ -111,7 +136,7 @@
     }
 
     placed.forEach(p => { p.track = 0; p.uid = p.index; });
-    const result = { placed, end: pose, gap, headingErr, closed, length, laneL, laneR, pairs: 0, used: {} };
+    const result = { placed, end: pose, gap, headingErr, closed, seamJoined, gaps, length, laneL, laneR, pairs: 0, used: {} };
     if (!opts || opts.pair !== false) finishPairs(result, placed);
     return result;
   }
@@ -167,7 +192,8 @@
 
   function computeAll(layout, defsById, lanes) {
     const K = Math.max(1, Math.min(4, Math.round((lanes || 2) / 2)));
-    const base = computeLayout(layout, defsById, { pair: false });
+    const bw = worldBreaks(layout);
+    const base = computeLayout(layout, defsById, { pair: false, breaks: bw });
     // Outside is to the right of travel on a counter-clockwise loop, left on a clockwise one.
     const side = totalTurn(layout, defsById) >= 0 ? -1 : 1;
     const tracks = [base], virtualDefs = {}, missing = new Set();
@@ -184,7 +210,9 @@
       });
       const h = layout.start.h * DEG;
       const start = { x: layout.start.x - o * Math.sin(h), y: layout.start.y + o * Math.cos(h), h: layout.start.h };
-      const res = computeLayout({ start, pieces }, defs, { pair: false });
+      start.z = layout.start.z;
+      const breaks = bw.map(b => ({ ...b, x: b.x - o * Math.sin(b.h * DEG), y: b.y + o * Math.cos(b.h * DEG) }));
+      const res = computeLayout({ start, pieces }, defs, { pair: false, breaks });
       res.placed.forEach(p => {
         p.track = k; p.uid = k * 100000 + p.index;
         if (p.def.virtual || p.def.radius <= TRACK.width / 2) missing.add(p.index);
@@ -199,8 +227,8 @@
     }
     const result = {
       placed, base, tracks, K, side,
-      end: base.end, gap: base.gap, headingErr: base.headingErr,
-      closed: tracks.every(t => t.closed),
+      end: base.end, gap: base.gap, headingErr: base.headingErr, gaps: base.gaps,
+      closed: tracks.every(t => t.closed), seamJoined: tracks.every(t => t.seamJoined),
       length: tracks.reduce((a, t) => a + t.length, 0),
       laneL: base.laneL, laneR: base.laneR, lanes: laneList,
       virtualDefs, missing,
@@ -269,7 +297,7 @@
         if (a.uid === b.uid || a.partner === b.uid) continue;
         if (a.track === b.track) {
           let ds = Math.abs(a.s - b.s);
-          if (result.closed) ds = Math.min(ds, trackLen[a.track] - ds);
+          if (result.closed || result.seamJoined) ds = Math.min(ds, trackLen[a.track] - ds);
           if (ds < 6) continue;
         }
         const dx = a.x - b.x, dy = a.y - b.y;
@@ -393,7 +421,7 @@
     }
     for (const [k, list] of tracks) {
       list.sort((a, b) => a.index - b.index);
-      const L = trackLen[k] || list.reduce((a, p) => a + pieceLength(p.def), 0), closed = !!result.closed;
+      const L = trackLen[k] || list.reduce((a, p) => a + pieceLength(p.def), 0), closed = !!(result.closed || result.seamJoined);
       // Point on this track at arc position s.
       const at = s => {
         if (closed) s = ((s % L) + L) % L; else s = Math.max(0, Math.min(L, s));
@@ -480,6 +508,7 @@
 
   root.SlotGeom = {
     DEG, TRACK, DEFAULT_SETTINGS, SUPPORT, isCurve, normDeg, curveCenter, pieceLength, chord, laneLength,
-    pointAt, advance, samples, sampleCount, crossesAt, computeLayout, computeAll, totalTurn, findCurve, analyze, distanceTo,
+    pointAt, advance, samples, sampleCount, crossesAt, computeLayout, computeAll, totalTurn,
+    breakToWorld, poseToLocal, worldBreaks, findCurve, analyze, distanceTo,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

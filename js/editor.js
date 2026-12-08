@@ -282,6 +282,13 @@
         // Prefer the topmost piece, then the closest.
         if (z > bz + 0.01 || (Math.abs(z - bz) <= 0.01 && d < bd)) { bd = d; bz = z; best = p.index; this.hitTrack = p.track || 0; }
       }
+      if (best >= 0) return best;
+      // A gap's dashed line selects the piece before it, where new pieces attach.
+      for (const g of this.app.computed.result.gaps || []) {
+        const ax = g.from.x, ay = g.from.y, dx = g.to.x - ax, dy = g.to.y - ay, L2 = dx * dx + dy * dy;
+        const t = L2 ? Math.max(0, Math.min(1, ((pt.x - ax) * dx + (pt.y - ay) * dy) / L2)) : 0;
+        if (Math.hypot(pt.x - ax - t * dx, pt.y - ay - t * dy) < Math.max(1.5, 8 / this.view.s)) { this.hitTrack = 0; return g.at - 1; }
+      }
       return best;
     }
 
@@ -306,7 +313,7 @@
         return;
       }
       const hit = e.button === 0 ? this.hitTest(pt) : -1;
-      this.drag = { mode: hit >= 0 ? 'move' : 'pan', x: e.clientX, y: e.clientY, moved: false, hit, track: this.hitTrack || 0,
+      this.drag = { mode: hit >= 0 ? 'move' : 'pan', x: e.clientX, y: e.clientY, moved: false, hit, track: this.hitTrack || 0, shift: e.shiftKey,
         view: { ...this.view }, start: { ...this.app.state.layout.start } };
       this.canvas.style.cursor = 'grabbing';
       e.preventDefault();
@@ -346,7 +353,7 @@
       this.drag = null;
       this.canvas.style.cursor = '';
       if (d.table) { this.tool.onUp(d); return; }
-      if (!d.moved) this.app.select(d.hit, d.track);
+      if (!d.moved) this.app.select(d.hit, d.track, d.shift);
       else if (d.mode === 'move') this.app.commit();
     }
 
@@ -423,6 +430,13 @@
       // Selection highlight.
       const sels = app.tableEdit ? [] : res.placed.filter(p => p.index === app.state.selected);
       const sel = sels[0];
+      // A Shift-click range: every piece in it.
+      const rg = !app.tableEdit && app.selRange && app.selRange();
+      if (rg && rg[1] > rg[0]) {
+        ctx.globalAlpha = 0.25;
+        for (const q of res.placed) if (q.index >= rg[0] && q.index <= rg[1] && q.index !== app.state.selected) strokePiece(ctx, q, 0, G.TRACK.width + 0.8, '#ffd23f');
+        ctx.globalAlpha = 1;
+      }
       if (sel) {
         ctx.globalAlpha = 0.35;
         for (const q of sels) strokePiece(ctx, q, 0, G.TRACK.width + 0.8, '#ffd23f');
@@ -433,6 +447,19 @@
           const hw = (G.TRACK.width + 0.8) / 2;
           for (const o of [hw, -hw]) strokePiece(ctx, clicked, o, 0.35, '#ffd23f');
         }
+      }
+
+      // Gaps: a dashed line between the two open ends, and a tick across each end.
+      if (!app.tableEdit) for (const g of res.gaps || []) {
+        ctx.save();
+        ctx.strokeStyle = '#ffb347'; ctx.lineWidth = 2.5 / view.s; ctx.setLineDash([6 / view.s, 4 / view.s]);
+        ctx.beginPath(); ctx.moveTo(g.from.x, g.from.y); ctx.lineTo(g.to.x, g.to.y); ctx.stroke();
+        ctx.setLineDash([]); ctx.lineWidth = 0.5;
+        for (const q of [g.from, g.to]) {
+          const a = G.pointAt(q, { kind: 'straight', length: 0 }, 1, 0, G.TRACK.width / 2 + 0.6), b = G.pointAt(q, { kind: 'straight', length: 0 }, 1, 0, -G.TRACK.width / 2 - 0.6);
+          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        }
+        ctx.restore();
       }
 
       // Insertion point marker: where the next piece will attach.
@@ -447,6 +474,13 @@
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       if (view.s > 3) drawHeights(ctx, comp.analysis, (x, y) => ({ x: view.ox + x * view.s, y: view.oy - y * view.s }));
       drawAnchorLabels(ctx, t.anchors, (x, y) => ({ x: view.ox + x * view.s, y: view.oy - y * view.s }), app.tableEdit ? app.selAnchor : -1);
+      if (!app.tableEdit) for (const g of res.gaps || []) {
+        const t = `gap ${r1(g.dist)}"`, x = view.ox + ((g.from.x + g.to.x) / 2) * view.s, y = view.oy - ((g.from.y + g.to.y) / 2) * view.s;
+        ctx.font = '600 11px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        const w = ctx.measureText(t).width + 8;
+        ctx.fillStyle = 'rgba(20,22,26,.85)'; ctx.fillRect(x - w / 2, y - 18, w, 15);
+        ctx.fillStyle = '#ffb347'; ctx.fillText(t, x, y - 10.5);
+      }
       const tb = T.bounds(t), sx = x => view.ox + x * view.s, sy = y => view.oy - y * view.s;
       ctx.fillStyle = '#8b939c'; ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
       ctx.fillText(`${r1(tb.w)}" (${fmtFt(tb.w)})`, sx((tb.minX + tb.maxX) / 2), sy(tb.maxY) - 8);

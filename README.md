@@ -55,7 +55,11 @@ the folder with any static server, e.g. `python3 -m http.server`.
   inside out, and the spread between the longest and shortest.
 - **Manual editor**: add pieces after the selected piece (or at the open end),
   flip curves, delete, drag to move the layout, rotate 45°, center on table,
-  undo/redo, pan and zoom.
+  undo/redo, pan and zoom. Deleting a piece, or a range (click one piece,
+  Shift-click another), **leaves a gap**: the track after it stays where it is.
+  Gaps show as a dashed orange line with their width; clicking one selects the
+  piece before it, so new pieces grow from there, and the gap closes itself when
+  the new end meets the far side.
 - **Checks**: loop closure (gap and angle), table fit, self-overlap, and
   pieces needed beyond what you own.
 - **Suggest layouts**: searches for distinct closed loops and figure-8s (through
@@ -105,9 +109,16 @@ the folder with any static server, e.g. `python3 -m http.server`.
   grade and planned supports; your track's positions and heights are kept.
   Results show the added length and inches in new space; if nothing fits, it
   says which pieces to buy.
+  **Fill gap** (shown while the layout is open, with one gap or an open seam)
+  searches for ways to connect the two ends with spare pieces, fewest new pieces
+  first, passing under raised track or over track where needed. **Fill with more
+  detail** looks for fills with a full 360° loop and at least one bridge (over
+  the new track itself or over your track), ranked by track in unused table
+  space; it needs room for the loop and its ramps, so it works best on a gap of
+  5 or more pieces next to open table. Your track stays where it is.
 - **Save / load**: named saves in the browser (layout, table, settings), and
   JSON export/import of the whole project including inventory. Files carry a
-  version (3 since table anchors, 2 since the table builder; older files load unchanged); importing
+  version (4 since gaps, 3 since table anchors, 2 since the table builder; older files load unchanged); importing
   a newer file, or one with table parts this version doesn't know, says so.
 - **Print**: a page with the numbered layout diagram, parts list (needed, owned,
   to buy, support piers), lane lengths and design checks.

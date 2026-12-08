@@ -7,7 +7,7 @@
   // Saved files and saves: version 1 had rectangle tables only; version 2 adds cut-outs,
   // rotation, rounded corners, polygons and circles (see SlotTable). Version 1 files
   // load unchanged.
-  const FILE_VERSION = 3;   // 3: table anchors
+  const FILE_VERSION = 4;   // 4: gaps (layout.breaks, start.z), 3: table anchors
   const $ = id => document.getElementById(id);
   const clone = o => JSON.parse(JSON.stringify(o));
   const r2 = v => Math.round(v * 100) / 100;
@@ -67,6 +67,7 @@
 
     lanes() { return [2, 4, 6, 8].includes(+this.state.settings.lanes) ? +this.state.settings.lanes : 2; },
     recompute() {
+      this.joinGaps();
       const result = G.computeAll(this.state.layout, this.defsById(), this.lanes());
       const analysis = G.analyze(result, this.state.table, this.state.settings);
       analysis.missing = result.missing;
@@ -115,9 +116,12 @@
       this.restore(this.future.pop());
     },
 
-    select(i, track) {
-      const n = this.state.layout.pieces.length;
+    select(i, track, extend) {
+      const n = this.state.layout.pieces.length, prev = this.state.selected;
       this.state.selected = i >= 0 && i < n ? i : -1;
+      // Shift-click: a range from the piece selected before (docs/GAP-FILL-DESIGN.md).
+      if (extend && prev >= 0 && this.state.selected >= 0) { if (this.rangeFrom === undefined || this.rangeFrom < 0) this.rangeFrom = prev; }
+      else this.rangeFrom = this.state.selected;
       // The track whose copy was clicked (0 = inner); kept when selecting from the keyboard.
       if (track !== undefined) this.selTrack = track;
       this.refresh();
@@ -131,25 +135,81 @@
       return res.placed.length ? res.end : this.state.layout.start;
     },
 
+    // The selected pieces as [first, last] (a Shift-click range, or the one piece).
+    selRange() {
+      const s = this.state.selected, n = this.state.layout.pieces.length;
+      if (s < 0) return null;
+      const f = this.rangeFrom >= 0 && this.rangeFrom < n ? this.rangeFrom : s;
+      return [Math.min(f, s), Math.max(f, s)];
+    },
+    breaks() { return this.state.layout.breaks || (this.state.layout.breaks = []); },
+
+    // Join gaps whose two ends meet (0.3" and 1°, as for closing a loop). Base track only.
+    joinGaps() {
+      const L = this.state.layout;
+      if (!L.breaks || !L.breaks.length) { if (L.breaks) delete L.breaks; return; }
+      const n = L.pieces.length;
+      L.breaks = L.breaks.filter(b => b.at > 0 && b.at < n).sort((a, b) => a.at - b.at);
+      const res = G.computeLayout(L, this.defsById(), { pair: false });
+      const meet = new Set(res.gaps.filter(g => g.dist < 0.3 && Math.abs(G.normDeg(g.from.h - g.to.h)) < 1).map(g => g.at));
+      // The joint takes the far side's height, so the track after the gap is unchanged.
+      for (const b of L.breaks) if (meet.has(b.at)) { const q = L.pieces[b.at - 1]; if (b.z > 0.005) q.z = b.z; else delete q.z; }
+      if (meet.size) L.breaks = L.breaks.filter(b => !meet.has(b.at));
+      if (!L.breaks.length) delete L.breaks;
+    },
+
     addPiece(defId, dir) {
       if (this.tableEdit) this.setTableEdit(false);
       this.pushHistory();
       const pieces = this.state.layout.pieces;
       const at = this.state.selected >= 0 ? this.state.selected + 1 : pieces.length;
+      // Gaps after the new piece move along with their pieces; one at `at` stays with
+      // the piece after it, so a piece added at a gap grows from its upstream end.
+      for (const b of this.state.layout.breaks || []) if (b.at >= at) b.at++;
       // A new piece continues at the height of the joint it attaches to.
       const prev = pieces[at - 1];
       const item = { defId, dir };
       if (prev && prev.z) item.z = prev.z;
       pieces.splice(at, 0, item);
-      this.state.selected = at;
+      this.state.selected = at; this.rangeFrom = at;
       this.commit();
     },
+    // Delete the selected piece (or Shift-click range) and leave a gap: the pieces
+    // after it stay where they are (docs/GAP-FILL-DESIGN.md).
     removeSelected() {
-      const i = this.state.selected;
-      if (i < 0) return;
+      const r = this.selRange();
+      if (!r) return;
+      const [a, b] = r, L = this.state.layout, n = L.pieces.length;
+      const placed = this.computed.result.base.placed;
+      const at = k => placed.find(p => p.index === k);
       this.pushHistory();
-      this.state.layout.pieces.splice(i, 1);
-      this.state.selected = i - 1;
+      // An open layout's first piece starts at start.z: keep its height when the loop opens.
+      if (this.computed.result.closed && placed[0] && placed[0].z0 > 0.005) L.start = { ...L.start, z: Math.round(placed[0].z0 * 100) / 100 };
+      const w = b - a + 1, next = at(b + 1);
+      let breaks = (L.breaks || []).filter(x => x.at <= a || x.at > b + 1);
+      if (b + 1 < n && next) {
+        if (a === 0) {
+          // The first piece goes: the layout now starts where piece b+1 is, and the
+          // other gaps keep their places in the new start frame.
+          const world = breaks.map(x => G.breakToWorld(L.start, x));
+          L.start = { x: next.pose.x, y: next.pose.y, h: next.pose.h };
+          if (next.z0 > 0.005) L.start.z = Math.round(next.z0 * 100) / 100;
+          breaks = world.map(x => ({ ...G.poseToLocal(L.start, x), at: x.at, z: x.z }));
+        } else {
+          breaks = breaks.filter(x => x.at !== b + 1);
+          const loc = G.poseToLocal(L.start, next.pose);
+          breaks.push({ at: b + 1, x: loc.x, y: loc.y, h: loc.h, z: Math.round(next.z0 * 100) / 100 });
+        }
+      }
+      L.pieces.splice(a, w);
+      breaks = breaks.map(x => (x.at > b ? { ...x, at: x.at - w } : x)).filter(x => x.at > 0 && x.at < L.pieces.length);
+      for (const x of breaks) { x.x = Math.round(x.x * 1e4) / 1e4; x.y = Math.round(x.y * 1e4) / 1e4; x.h = Math.round(x.h * 1e4) / 1e4; if (!(x.z > 0.005)) delete x.z; }
+      // Two gaps on one spot (an emptied run): the later one holds the pieces' pose.
+      const byAt = new Map();
+      for (const x of breaks.sort((p, q) => p.at - q.at)) byAt.set(x.at, x);
+      if (byAt.size) L.breaks = [...byAt.values()]; else delete L.breaks;
+      if (!L.pieces.length) { delete L.breaks; delete L.start.z; }
+      this.state.selected = Math.min(a - 1, L.pieces.length - 1); this.rangeFrom = this.state.selected;
       this.commit();
     },
     flipSelected() {
@@ -183,13 +243,18 @@
       const len = k => G.pieceLength(placed[k].def);
       const z = pieces.map(p => p.z || 0);
       const raise = (j, v) => { z[j] = Math.max(z[j], r2(v)); };
-      const startJoint = i > 0 ? i - 1 : (closed ? n - 1 : -1);
+      // A piece after a gap starts at the gap's height: the ramps stop there.
+      const brk = new Map((this.state.layout.breaks || []).map(b => [b.at, { ...b }]));
+      const raiseGap = (k, v) => { const b = brk.get(k); b.z = Math.max(+b.z || 0, r2(v)); };
+      const startJoint = brk.has(i) ? -1 : i > 0 ? i - 1 : (closed ? n - 1 : -1);
       raise(i, H);
+      if (brk.has(i)) raiseGap(i, H);
       if (startJoint >= 0) raise(startJoint, H);
       // Walk backwards from the start joint.
       let j = startJoint, dist = 0;
       while (j >= 0) {
         dist += len(j);                     // piece j lies between joints j-1 and j
+        if (brk.has(j)) { if (H - g * dist > 0.01) raiseGap(j, H - g * dist); break; }
         j = j - 1;
         if (j < 0) { if (!closed) break; j = n - 1; }
         if (j === i) break;
@@ -202,6 +267,7 @@
       for (let k = 0; k < n; k++) {
         const next = j + 1;
         if (next >= n) { if (!closed) break; }
+        if (brk.has(next)) break;           // the next piece starts across a gap
         const pj = next % n;                // piece pj lies between joints j and pj
         dist += len(pj);
         if (pj === startJoint || pj === i) break;
@@ -212,20 +278,25 @@
       }
       this.pushHistory();
       pieces.forEach((p, k) => { if (z[k]) p.z = z[k]; else delete p.z; });
+      if (brk.size) this.state.layout.breaks = [...brk.values()];
       this.commit();
     },
 
     flatten() {
-      if (!this.state.layout.pieces.some(p => p.z)) return;
+      const L = this.state.layout;
+      if (!L.pieces.some(p => p.z) && !(L.breaks || []).some(b => b.z) && !L.start.z) return;
       this.pushHistory();
       this.state.layout.pieces.forEach(p => delete p.z);
+      for (const b of this.state.layout.breaks || []) delete b.z;
+      delete this.state.layout.start.z;
       this.commit();
     },
 
     // ---- Placement ----------------------------------------------------------
 
     setStart(start, live) {
-      this.state.layout.start = start;
+      const z = this.state.layout.start.z;
+      this.state.layout.start = z && start.z === undefined ? { ...start, z } : start;
       if (live) this.refresh(); else this.commit();
     },
     layoutCenter() {
@@ -1066,6 +1137,7 @@
       }
       if (!n) stat('Loop', '—');
       else if (result.closed) stat('Loop', result.pairs ? `Closed ✓ (${result.pairs} crossing${result.pairs > 1 ? 's' : ''})` : 'Closed ✓', 'ok');
+      else if (result.gaps && result.gaps.length) stat('Loop', `Open: ${result.gaps.length} gap${result.gaps.length > 1 ? "s" : ""}`, 'warn');
       else stat('Loop', `Open: gap ${result.gap.toFixed(1)}", ${Math.abs(result.headingErr).toFixed(0)}° off`, 'warn');
       stat('Table fit', analysis.off.size ? `${analysis.off.size} piece(s) off table` : (n ? 'Fits ✓' : '—'), analysis.off.size ? 'bad' : 'ok');
       stat('Overlaps', analysis.overlap.size ? `${analysis.overlap.size} pieces overlap` : (n ? 'None ✓' : '—'), analysis.overlap.size ? 'bad' : 'ok');
@@ -1131,7 +1203,7 @@
       const partner = pp >= 0 ? ` · crosses #${(pp % 100000) + 1}${pp >= 100000 ? ` (track ${Math.floor(pp / 100000) + 1})` : ''}` : (d.kind === 'crossover' ? ' · not crossed yet' : '');
       box.innerHTML = `<div><b>#${i + 1}</b> <span class="sel-name"></span>
           ${d.kind === 'curve' ? `<span class="hint">(${p.dir > 0 ? 'left' : 'right'})</span>` : ''}<span class="hint">${partner}</span></div>
-        <p class="hint">New pieces are inserted after this one.${this.computed.result.K > 1 ? ` Repeated on all ${this.computed.result.K} tracks.` : ''}</p>
+        <p class="hint">New pieces are inserted after this one.${this.computed.result.K > 1 ? ` Repeated on all ${this.computed.result.K} tracks.` : ''}${(() => { const r = this.selRange(); return r && r[1] > r[0] ? ` <b>${r[1] - r[0] + 1} pieces selected</b> (#${r[0] + 1} to #${r[1] + 1}): Remove takes them all out.` : ''; })()} Removing leaves a gap; the rest of the track stays put.</p>
         <div class="btns">
           ${d.kind === 'curve' ? '<button id="selFlip">Flip (F)</button>' : ''}
           <button id="selDel" class="danger">Remove (Del)</button>
@@ -1299,9 +1371,70 @@
     renderExtendHint() {
       const res = this.computed.result, n = this.state.layout.pieces.length, sel = this.state.selected;
       const ok = res.closed && n >= 4;
+      // Gap filling: shown while the layout is open.
+      const open = !res.closed && n >= 2;
+      $('gFillRow').hidden = !open; $('gFillHint').hidden = !open;
+      if (open) {
+        const g = this.gapChain();
+        $('gFill').disabled = $('gFillMore').disabled = !!g.error && !this.gen;
+        $('gFillHint').textContent = g.error || `Fills the ${g.seam ? 'opening between the last piece and the first' : `gap after piece ${g.after}`} (${r1(g.dist)}") with spare pieces. More detail adds a full loop and at least one bridge, into unused table space: it needs room for the loop and its ramps, so it works best on a wider gap (5 or more pieces) next to open table.`;
+      }
       $('gExtend').disabled = !ok && !this.gen;
       $('gExtHint').textContent = !ok ? 'Extending needs a closed loop in the editor.'
         : sel >= 0 ? `Breaks open around piece ${sel + 1} (selected).` : 'Breaks open next to unused table space; select a piece to choose the spot.';
+    },
+    // The one opening to fill (docs/GAP-FILL-DESIGN.md): the chain of pieces from
+    // its far end round to its near end, and where that chain starts and its height.
+    gapChain() {
+      const L = this.state.layout, n = L.pieces.length, res = this.computed.result.base;
+      const breaks = L.breaks || [], seamOpen = !res.seamJoined;
+      if (n < 2) return { error: 'Add some track first.' };
+      if (breaks.length + (seamOpen ? 1 : 0) > 1) return { error: `The layout has ${breaks.length + (seamOpen ? 1 : 0)} openings: the designer fills one at a time. Fill or close the others by hand first.` };
+      if (!breaks.length) return { pieces: L.pieces, start: { ...L.start }, seam: true, dist: res.gap };
+      const m = breaks[0].at, w = G.breakToWorld(L.start, breaks[0]), g = res.gaps[0];
+      return { pieces: L.pieces.slice(m).concat(L.pieces.slice(0, m)), start: { x: w.x, y: w.y, h: w.h, z: w.z }, after: m, dist: g ? g.dist : 0 };
+    },
+    fillGap(kind) {
+      if (this.gen) { this.gen.cancel(); return; }
+      const g = this.gapChain(), prog = $('gProgress'), out = $('gResults');
+      if (g.error) { prog.textContent = g.error; return; }
+      const btn = $(kind === 'more' ? 'gFillMore' : 'gFill'), idle = btn.textContent;
+      const inventory = clone(this.state.inventory), table = clone(this.state.table), lanes = this.lanes();
+      out.innerHTML = '';
+      btn.textContent = 'Stop';
+      const what = kind === 'more' ? 'fills with a loop and a bridge' : 'ways to fill the gap';
+      prog.textContent = `Looking for ${what}…`;
+      const gopts = {
+        inventory, table, lanes, goal: 'any', minPieces: 0,
+        maxPieces: g.pieces.length + 32,
+        timeLimit: parseFloat($('gTime').value) || 8,
+        requireTerminal: false, terminalAt: null, allowCrossovers: false, maxBridges: 0,
+        maxGrade: this.state.settings.maxGrade, clearance: this.state.settings.clearance,
+        coverage: 'off',
+        extend: { pieces: clone(g.pieces), start: g.start, fill: kind === 'more' ? 'more' : 'plain', bridges: $('gExtBridges').checked },
+      };
+      const done = r => {
+        this.gen = null; btn.textContent = idle;
+        if (r.error) { prog.textContent = r.error; this.renderExtendHint(); return; }
+        const res = r.results;
+        for (const x of res) x.fill = kind;
+        if (!res.length) {
+          const msg = kind === 'more' ? 'No fill with a full loop and a bridge fitted with your spare pieces. A loop and its ramps need room: try a wider gap (delete a few more pieces next to open table), a longer search, or Fill gap.'
+            : 'Nothing fitted the gap with your spare pieces.';
+          prog.textContent = msg;
+          this.adviseCoverage(gopts, msg, kind);
+          return;
+        }
+        const br = res.filter(x => x.bridges).length;
+        prog.textContent = `${res.length} way(s) to fill the gap found${br && kind !== 'more' ? `, ${br} with a bridge` : ''}` +
+          (kind === 'more' ? `, each with a full loop and a bridge${res[0].gain ? `; the best puts ${res[0].gain}" of track into unused table space` : ''}` : ', fewest new pieces first') +
+          '. Click one to load it (undo restores your layout). Your track stays where it is, heights included.';
+        this.showResults(res.slice(0, 40), inventory, table, lanes);
+      };
+      this.gen = SlotGen.generate(gopts, {
+        progress: p => { prog.textContent = `Looking for ${what}… ${p.found} found (${(p.elapsed / 1000).toFixed(1)} s)`; },
+        done,
+      });
     },
     extendLayout() {
       if (this.gen) { this.gen.cancel(); return; }
@@ -1348,8 +1481,9 @@
     // pieces, and say what it would take to use the whole table
     // (docs/TABLE-COVERAGE-DESIGN.md, parts advisor).
     adviseCoverage(gopts, before, kind) {
-      const ext = kind === 'extend';
-      const btn = ext ? $('gExtend') : $('gRun'), prog = $('gProgress'), idle = ext ? 'Extend this layout' : 'Find layouts';
+      const fillK = kind === 'fill' || kind === 'more', ext = kind === 'extend' || fillK;
+      const btn = fillK ? $(kind === 'more' ? 'gFillMore' : 'gFill') : ext ? $('gExtend') : $('gRun'), prog = $('gProgress');
+      const idle = fillK ? (kind === 'more' ? 'Fill with more detail' : 'Fill gap') : ext ? 'Extend this layout' : 'Find layouts';
       const owned = Object.fromEntries(gopts.inventory.map(d => [d.id, d.owned]));
       const totalOwned = gopts.inventory.reduce((a, d) => a + d.owned, 0);
       const K = gopts.lanes / 2, time = Math.max(4, gopts.timeLimit * 0.6);
@@ -1368,7 +1502,8 @@
         const st = stages[k];
         if (!st) {
           this.gen = null; btn.textContent = idle;
-          prog.textContent = ext ? `${before} Even with three times the straights and curves, nothing fitted: try another spot (select a piece), a longer search, or allowing bridges.`
+          prog.textContent = fillK ? `${before} Even with three times the straights and curves, nothing fitted the gap: try a longer search${kind === 'more' ? ', or Fill gap without the extra loop' : ', or allowing bridges'}.`
+            : ext ? `${before} Even with three times the straights and curves, nothing fitted: try another spot (select a piece), a longer search, or allowing bridges.`
             : `${before} Even with three times the straights and curves, no layout in this search used the whole table. ` +
             'Try a longer search, or check the table: a section track can barely get into, or anchors far apart, can make it impossible.';
           return;
@@ -1388,17 +1523,17 @@
               x.buy = Object.entries(used).map(([id, u]) => [id, u - (owned[id] || 0)]).filter(([, n]) => n > 0);
               x.buyN = x.buy.reduce((a, [, n]) => a + n, 0);
             }
-            if (ext) {
+            if (ext && kind !== 'fill') {
               // Worthwhile extensions only (at least half as long as the longest), then fewest to buy.
               const top = Math.max(...full.map(x => x.added));
               full.splice(0, full.length, ...full.filter(x => x.added >= top / 2));
             }
-            full.sort((a, b) => a.buyN - b.buyN || (ext ? b.gain - a.gain || b.added - a.added : (a.count - a.crossovers) - (b.count - b.crossovers)));
+            full.sort((a, b) => a.buyN - b.buyN || (kind === 'fill' ? a.newPieces - b.newPieces : ext ? b.gain - a.gain || b.added - a.added : (a.count - a.crossovers) - (b.count - b.crossovers)));
             const bestX = full[0], need = bestX.count - (bestX.crossovers || 0);
             const limit = !ext && need > gopts.maxPieces ? ` set Max pieces to at least ${need}${K > 1 ? ' (per track)' : ''}` : '';
             let adv;
             if (!bestX.buyN) adv = `Your pieces can do it:${limit}.`;
-            else adv = `To ${ext ? 'extend it' : 'use the whole table'}, add ${bestX.buy.map(([id, n]) => `${n}× ${names[id] || id}`).join(', ')}${limit ? ', and' + limit : ''}.`;
+            else adv = `To ${fillK ? 'fill the gap' : ext ? 'extend it' : 'use the whole table'}, add ${bestX.buy.map(([id, n]) => `${n}× ${names[id] || id}`).join(', ')}${limit ? ', and' + limit : ''}.`;
             this.gen = null; btn.textContent = idle;
             prog.textContent = `${before} ${adv} Layouts that would work are shown below, fewest extra pieces first` +
               (bestX.buyN ? '; loading one lists what to buy in the status panel.' : '.');
@@ -1409,6 +1544,7 @@
               prog.append(' ', set);
             }
             $('gResults').innerHTML = '';
+            if (fillK) for (const x of full) x.fill = kind;
             this.showResults(full.slice(0, 24), st.inventory, gopts.table, gopts.lanes);
           },
         });
@@ -1434,7 +1570,8 @@
         meta.innerHTML = `${r.count - (r.crossovers || 0)} pieces${lanes > 2 ? ` × ${lanes / 2} tracks` : ''} · ${E.fmtFt(Math.round(r.length))}` +
           (r.crossovers ? ' · <span class="tag">figure-8</span>' : '') +
           (r.bridges ? ` · <span class="tag">${r.bridges > 1 ? r.bridges + ' bridges' : 'bridge'}</span>` : '') +
-          (r.added !== undefined ? ` · <span class="tag full">+${E.fmtFt(Math.max(0, Math.round(r.added)))}</span>${r.gain ? ` · ${r.gain}" new space` : ''}` : '') +
+          (r.fill ? ` · <span class="tag full">${r.newPieces} new piece${r.newPieces === 1 ? '' : 's'}</span>${r.gain ? ` · ${r.gain}" new space` : ''}`
+            : r.added !== undefined ? ` · <span class="tag full">+${E.fmtFt(Math.max(0, Math.round(r.added)))}</span>${r.gain ? ` · ${r.gain}" new space` : ''}` : '') +
           (r.buy ? (r.buyN ? ` · <span class="tag miss" title="${esc('Buy ' + r.buy.map(([id, n]) => `${n}× ${byId[id] ? byId[id].name : id}`).join(', '))}">needs ${r.buyN} more</span>` : ' · <span class="tag full">your pieces</span>') : '') +
           (r.cover && r.cover.total && !r.buy ? (r.cover.missed.length ? ` · <span class="tag miss" title="${esc('Misses ' + r.cover.missed.join(', '))}">misses ${r.cover.missed.length}</span>`
             : ' · <span class="tag full">whole table</span>') : '');
@@ -1539,6 +1676,8 @@
       };
 
       $('gExtend').onclick = () => this.extendLayout();
+      $('gFill').onclick = () => this.fillGap('fill');
+      $('gFillMore').onclick = () => this.fillGap('more');
       $('gRun').onclick = () => this.runGenerator();
       this.bindView3d();
       const hints = {

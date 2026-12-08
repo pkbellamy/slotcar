@@ -159,6 +159,12 @@ Each step below was a user request; the commit is in brackets.
     clipped to the table outline; hills shrink and hills or posts are left out where
     track or the table edge is in the way; the flag's pole and cloth pick the clearest
     spot and direction.
+21. **Gaps and gap filling**. Deleting a piece (or a Shift-click range) leaves a
+    gap and the later pieces stay put (`layout.breaks`, poses in the start's frame;
+    file version 4). Fill by hand from the gap's near end (it joins itself when the
+    ends meet), or with **Fill gap** / **Fill with more detail** (a full loop and a
+    bridge), which reuse the Extend search with nothing cut. See
+    [GAP-FILL-DESIGN.md](GAP-FILL-DESIGN.md).
 
 ### Questions answered along the way (no code change)
 

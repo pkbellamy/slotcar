@@ -454,16 +454,18 @@
       // Inner lane of each track is on the inside of the loop.
       const o = (side < 0 ? 1 : -1) * (first ? 1 : -1) * (G.TRACK.laneSpacing / 2);
       const pts = [];
+      // The camera jumps across a gap (docs/GAP-FILL-DESIGN.md).
+      const gapAt = new Set((track && track.gaps || []).map(g => g.at));
       for (const p of (track ? track.placed : [])) {
-        const n = Math.max(1, Math.ceil(G.pieceLength(p.def) / 0.5));
-        for (let i = pts.length ? 1 : 0; i <= n; i++) {
+        const n = Math.max(1, Math.ceil(G.pieceLength(p.def) / 0.5)), jump = gapAt.has(p.index);
+        for (let i = pts.length && !jump ? 1 : 0; i <= n; i++) {
           const t = i / n, q = G.pointAt(p.pose, p.def, p.dir, t, o);
-          pts.push({ x: q.x, y: q.y, z: p.z0 + (p.z1 - p.z0) * t + BASE_T });
+          pts.push({ x: q.x, y: q.y, z: p.z0 + (p.z1 - p.z0) * t + BASE_T, jump: jump && i === 0 });
         }
       }
       if (pts.length < 2) { this.ride.path = null; return; }
       const s = [0];
-      for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y, pts[i].z - pts[i - 1].z));
+      for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + (pts[i].jump ? 0 : Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y, pts[i].z - pts[i - 1].z)));
       this.ride.path = { pts, s, len: s[s.length - 1], closed: !!res.closed };
       this.ride.s = Math.min(this.ride.s, this.ride.path.len);
     }

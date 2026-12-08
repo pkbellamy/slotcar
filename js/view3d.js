@@ -305,15 +305,57 @@
         grp.add(m); return m;
       };
 
+      // Markings are clipped to the table, as in 2D: shapes through the outline
+      // (when the clipping library is there), line pieces by their midpoints.
+      const pc = root.polygonClipping, tableOut = T.outline(table);
+      const onTable = (x, y) => T.contains(table, x, y);
+      const ringPts = (x, y, r, n) => Array.from({ length: n }, (_, i) => [x + r * Math.cos((i / n) * 2 * Math.PI), y + r * Math.sin((i / n) * 2 * Math.PI)]);
+      // A flat shape (multipolygon of [x, y] rings) at height z.
+      const flat = (mp, mat, z) => {
+        for (const poly of mp) {
+          if (!poly.length || poly[0].length < 3) continue;
+          const shape = new THREE.Shape(poly[0].map(([x, y]) => new THREE.Vector2(x, y)));
+          for (const h of poly.slice(1)) shape.holes.push(new THREE.Path(h.map(([x, y]) => new THREE.Vector2(x, y))));
+          const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), mat);
+          m.position.z = z; grp.add(m);
+        }
+      };
+      const clipShape = mp => {
+        if (!pc) return mp;
+        try { return pc.intersection(mp, tableOut); } catch (e) { return mp; }
+      };
+      // Line segments (flat array x0 y0 z0 x1 y1 z1 ...) cut into pieces of at most
+      // half an inch, keeping those whose midpoint is on the table.
+      const clipLines = arr => {
+        const out = [];
+        for (let i = 0; i < arr.length; i += 6) {
+          const [x0, y0, z0, x1, y1, z1] = arr.slice(i, i + 6);
+          const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 0.5));
+          for (let k = 0; k < n; k++) {
+            const t0 = k / n, t1 = (k + 1) / n;
+            const ax = x0 + (x1 - x0) * t0, ay = y0 + (y1 - y0) * t0, bx = x0 + (x1 - x0) * t1, by = y0 + (y1 - y0) * t1;
+            if (onTable((ax + bx) / 2, (ay + by) / 2)) out.push(ax, ay, z0, bx, by, z1);
+          }
+        }
+        return out;
+      };
+      const addLines = (arr, color, opacity) => { const c = clipLines(arr); if (c.length) grp.add(lines(c, color, opacity)); };
+      // The largest radius up to R around (x, y) that stays on the table.
+      const tableRoom = (x, y, R) => {
+        if (!onTable(x, y)) return 0;
+        for (let rr = R; rr > 0.4; rr *= 0.9) if (ringPts(x, y, rr, 24).every(([px, py]) => onTable(px, py))) return rr;
+        return 0;
+      };
+
       anchors.forEach((a, k) => {
         const col = COL[a.kind] || '#cccccc', r = a.r;
-        // Disc and ring.
-        const disc = new THREE.Mesh(new THREE.CircleGeometry(r, 48), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.2, depthWrite: false }));
-        disc.position.set(a.x, a.y, Z - 0.01);
-        grp.add(disc);
-        const ring = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.1, r - 0.25), r + 0.25, 64), new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide }));
-        if (a.kind === 'touch') grp.add(lines(circle(a.x, a.y, r, 2, 1.2), col, 1));
-        else { ring.position.set(a.x, a.y, Z); grp.add(ring); }
+        // Disc, and a solid ring for Encircle and Avoid (Touch gets a dashed one).
+        flat(clipShape([[ringPts(a.x, a.y, r, 48)]]), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.2, depthWrite: false, side: THREE.DoubleSide }), Z - 0.01);
+        if (a.kind === 'touch') addLines(circle(a.x, a.y, r, 2, 1.2), col, 1);
+        else {
+          const band = [[ringPts(a.x, a.y, r + 0.25, 64), ringPts(a.x, a.y, Math.max(0.1, r - 0.25), 64).reverse()]];
+          flat(clipShape(band), new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide }), Z);
+        }
         if (a.kind === 'avoid') {
           // Diagonal hatching clipped to the circle.
           const arr = [], step = Math.max(1.5, r / 6), u = Math.SQRT1_2;
@@ -322,15 +364,15 @@
             const mx = a.x - d * u, my = a.y + d * u;   // foot of the perpendicular
             arr.push(mx - c * u, my - c * u, Z, mx + c * u, my + c * u, Z);
           }
-          grp.add(lines(arr, col, 0.7));
+          addLines(arr, col, 0.7);
         }
-        if (missed.has(k)) grp.add(lines(circle(a.x, a.y, r + 1.5, 1.5, 1), '#ffb347', 1));
+        if (missed.has(k)) addLines(circle(a.x, a.y, r + 1.5, 1.5, 1), '#ffb347', 1);
 
-        // Prop.
-        // A hill or post shrinks or is left out where track runs through the circle
-        // (a layout that breaks the anchor), so it never pokes through the track.
+        // Prop. A hill or post shrinks or is left out where track runs through the
+        // circle (a layout that breaks the anchor) or the table ends, so it never
+        // pokes through the track or hangs in the air.
         let top = 1;
-        const room = clear(a.x, a.y) - half;
+        const room = Math.min(clear(a.x, a.y) - half, tableRoom(a.x, a.y, r));
         if (a.kind === 'encircle' && Math.min(r * 0.85, room) >= 1.5) {
           // A rounded hill inside the circle.
           const R = Math.min(r * 0.85, room), H = Math.min(R * 0.8, 10);
@@ -348,25 +390,36 @@
           }
           top = H;
         } else if (a.kind === 'touch') {
-          // A flag on a pole, at the centre unless track runs there; then at the
-          // clearest point on the ring.
-          let fx = a.x, fy = a.y;
-          if (clear(fx, fy) < half) {
-            let best = -1;
-            for (let i = 0; i < 24; i++) {
-              const ang = (i / 24) * 2 * Math.PI, x = a.x + r * Math.cos(ang), y = a.y + r * Math.sin(ang), d = clear(x, y);
-              if (d > best) { best = d; fx = x; fy = y; }
+          // A flag on a pole: at the centre if the pole and its cloth are clear of the
+          // track there, else the clearest point on the ring; the 3" cloth points the
+          // clearest way. Pole and cloth stay on the table.
+          const FLAG = 3, score = (x, y, th) => {
+            const cx = x + FLAG * Math.cos(th), cy = y + FLAG * Math.sin(th);
+            if (!onTable(x, y) || !onTable(cx, cy)) return -Infinity;
+            return Math.min(clear(x, y), clear(x + FLAG / 2 * Math.cos(th), y + FLAG / 2 * Math.sin(th)), clear(cx, cy));
+          };
+          const spots = [[a.x, a.y], ...ringPts(a.x, a.y, r, 24)];
+          let best = null;
+          for (const [x, y] of spots) {
+            for (let d = 0; d < 8; d++) {
+              const th = (d / 8) * 2 * Math.PI, sc = score(x, y, th);
+              if (!best || sc > best.sc) best = { x, y, th, sc };
             }
+            if (x === a.x && y === a.y && best.sc >= half) break;   // the centre will do
           }
-          const H = 8;
-          const pole = solid(new THREE.CylinderGeometry(0.15, 0.15, H, 8), '#d8dde3', fx, fy, H / 2);
-          pole.rotation.x = Math.PI / 2;
-          const flag = new THREE.Mesh(new THREE.PlaneGeometry(3, 2), new THREE.MeshStandardMaterial({ color: col, side: THREE.DoubleSide, roughness: 0.7 }));
-          flag.position.set(fx + 1.5, fy, H - 1); flag.rotation.x = Math.PI / 2;
-          flag.castShadow = true;
-          grp.add(flag);
-          a = Object.assign({}, a, { x: fx, y: fy });
-          top = H;
+          if (best && best.sc > -Infinity) {
+            const H = 8, { x: fx, y: fy, th } = best;
+            const pole = solid(new THREE.CylinderGeometry(0.15, 0.15, H, 8), '#d8dde3', fx, fy, H / 2);
+            pole.rotation.x = Math.PI / 2;
+            const holder = new THREE.Group();
+            holder.position.set(fx, fy, 0); holder.rotation.z = th;
+            const flag = new THREE.Mesh(new THREE.PlaneGeometry(FLAG, 2), new THREE.MeshStandardMaterial({ color: col, side: THREE.DoubleSide, roughness: 0.7 }));
+            flag.position.set(FLAG / 2, 0, H - 1); flag.rotation.x = Math.PI / 2;
+            flag.castShadow = true;
+            holder.add(flag); grp.add(holder);
+            a = Object.assign({}, a, { x: fx, y: fy });
+            top = H;
+          }
         }
 
         // Label.

@@ -97,8 +97,8 @@ the folder with any static server, e.g. `python3 -m http.server`.
   out what it would take: first a higher Max pieces with the pieces you own (with
   a button to set it), then which pieces to add and how many; the layouts it
   found are shown, tagged "your pieces" or "needs N more".
-  **Extend this layout** keeps the closed loop in the editor, breaks it open by 2
-  to 8 pieces (around the selected piece, or next to unused table space when none
+  **Extend this layout** keeps the closed loop in the editor, breaks it open by 4
+  to 12 pieces (around the selected piece, or next to unused table space when none
   is selected) and searches for an extension with your spare pieces, preferring
   track that reaches unused table space. With "Allow new bridges" the extension
   may cross over your track, or under raised parts of it, with ramps at the max

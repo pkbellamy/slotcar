@@ -6,14 +6,14 @@ the same machinery).
 
 ## Request
 
-Start from the layout in the editor, break it open by 2 to 8 pieces, and add an
+Start from the layout in the editor, break it open by 4 to 12 pieces (2 to 8 at first), and add an
 extension or loop. The extension may use bridges, raised track, supports and
 unused table space.
 
 ## Decisions (from review)
 
 1. **Where to break:** if a piece is selected, the break is centred on it (the
-   finder tries windows of 2 to 8 pieces around it). With nothing selected, the
+   finder tries windows of 4 to 12 pieces around it). With nothing selected, the
    finder chooses: it breaks next to the parts of the table the layout doesn't use.
 2. **What is best:** reaching unused table space first, then longer track.
 3. **Heights:** the kept track stays exactly as it is, raised parts included. New
@@ -32,7 +32,7 @@ unused table space.
   the outer tracks' width) from the existing track. They become a synthetic
   coverage target with a walking-distance field, so steering works as for
   sections and anchors.
-- **Each restart** is a reroute: keep the loop except a window of 2 to 8 pieces
+- **Each restart** is a reroute: keep the loop except a window of 4 to 12 pieces (always leaving at least 3 kept)
   (around the selected piece, or around a piece close to the unused space), lay
   the kept pieces as a fixed prefix (no collision checks among them: they are
   your layout), then search a new path from the break's start back to its end,
@@ -90,9 +90,18 @@ What made it work:
 - With no spare pieces, the advisor considers extensions at least half as long as
   the longest it found, then the fewest pieces to buy.
 
+### Break widened to 4-12 pieces (8 Dec 2026)
+
+On request, the break now takes out 4 to 12 pieces (always leaving at least 3 kept,
+so a 10-piece loop breaks by 4 to 7). Same base layouts, 6 s searches: the
+8-piece L loop gave 193 results (best +131", was +116"); the 24-piece bridged loop
+66 to 84 results with 2 to 7 bridged (best +71" with a 12-piece break). Every
+result kept the untouched run of pieces exactly, heights included; breaks of every
+size from 4 to 12 were used.
+
 ## Risks
 
 - Kept heights constrain bridges a lot; layouts with many raised parts may get
   few results.
-- A small break can't make a big extension; windows up to 8 pieces are the limit
-  asked for.
+- Bigger breaks give the search more to rebuild, so each search finds a little
+  fewer results on large layouts; a longer search time helps.

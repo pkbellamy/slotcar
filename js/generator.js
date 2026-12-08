@@ -789,10 +789,11 @@
     let seeded = 0, seedNeed = 0;
 
     // ---- Extending an existing layout (docs/LAYOUT-EXTEND-DESIGN.md) -----------------
-    // Every restart keeps the layout except a window of 2-8 pieces, lays the kept
+    // Every restart keeps the layout except a window of 4-12 pieces, lays the kept
     // pieces as a fixed prefix (in place, heights kept) and searches a new path for
     // the gap. Heights of the new path are worked out when it closes.
     let prefixing = false, extP = 0, extWin = null;
+    const EXT_MIN = 4, EXT_MAX = 12;   // pieces taken out at the break
     function initExtend() {
       const e = opts.extend, base = e.pieces || [];
       const di = Object.fromEntries(defs.map((d, i) => [d.id, i])), dm = Object.fromEntries(defs.map(d => [d.id, d]));
@@ -887,12 +888,14 @@
     function extendRestart() {
       const e = ext, n = e.n;
       e.tries++;
-      // A window of 2-8 pieces around the chosen piece that keeps the terminal and
+      // A window of 4-12 pieces (fewer on a loop too small for that) around the
+      // chosen piece that keeps the terminal and
       // doesn't split a crossover's two passes (a few tries).
       let c, w, a, b, cut = null;
       for (let t = 0; t < 12 && !cut; t++) {
         c = e.at >= 0 ? e.at : e.near ? e.near[(Math.random() * e.near.length) | 0] : (Math.random() * n) | 0;
-        w = Math.min(n - 3, 2 + ((Math.random() * 7) | 0));
+        w = Math.min(n - 3, EXT_MIN + ((Math.random() * (EXT_MAX - EXT_MIN + 1)) | 0));
+        if (w < 2) break;
         a = (c - ((Math.random() * w) | 0) + n) % n; b = (a + w) % n;
         cut = new Set();
         for (let k = 0; k < w; k++) cut.add((a + k) % n);

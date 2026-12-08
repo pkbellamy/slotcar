@@ -283,7 +283,8 @@
         for (let i = 0; i <= n; i++) { const q = G.pointAt(p.pose, p.def, p.dir, i / n, 0); pts.push([q.x, q.y]); }
       }
       const clear = (x, y) => { let d = Infinity; for (const [px, py] of pts) d = Math.min(d, Math.hypot(px - x, py - y)); return d; };
-      const half = G.TRACK.width * Math.max(1, (res.K || 1)) / 2 + 1;
+      // res.placed holds every track's pieces, so one track's half-width plus a margin.
+      const half = G.TRACK.width / 2 + 1;
       const lines = (arr, color, opacity) => {
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
@@ -326,16 +327,19 @@
         if (missed.has(k)) grp.add(lines(circle(a.x, a.y, r + 1.5, 1.5, 1), '#ffb347', 1));
 
         // Prop.
-        let top;
-        if (a.kind === 'encircle') {
+        // A hill or post shrinks or is left out where track runs through the circle
+        // (a layout that breaks the anchor), so it never pokes through the track.
+        let top = 1;
+        const room = clear(a.x, a.y) - half;
+        if (a.kind === 'encircle' && Math.min(r * 0.85, room) >= 1.5) {
           // A rounded hill inside the circle.
-          const R = r * 0.85, H = Math.min(R * 0.8, 10);
+          const R = Math.min(r * 0.85, room), H = Math.min(R * 0.8, 10);
           const prof = [];
           for (let i = 0; i <= 12; i++) { const t = i / 12; prof.push(new THREE.Vector2(R * Math.sin(t * Math.PI / 2), H * Math.cos(t * Math.PI / 2))); }
           const hill = solid(new THREE.LatheGeometry(prof.reverse(), 32), '#7d6a9c', a.x, a.y, 0);
           hill.rotation.x = Math.PI / 2;
           top = H;
-        } else if (a.kind === 'avoid') {
+        } else if (a.kind === 'avoid' && room >= Math.min(1, Math.max(0.4, r * 0.15))) {
           // A striped post.
           const pr = Math.min(1, Math.max(0.4, r * 0.15)), H = 7;
           for (let i = 0; i < 4; i++) {
@@ -343,7 +347,7 @@
             m.rotation.x = Math.PI / 2;
           }
           top = H;
-        } else {
+        } else if (a.kind === 'touch') {
           // A flag on a pole, at the centre unless track runs there; then at the
           // clearest point on the ring.
           let fx = a.x, fy = a.y;
@@ -373,6 +377,7 @@
         cx.lineWidth = 8; cx.strokeStyle = 'rgba(0,0,0,0.75)'; cx.strokeText(label, 64, 34);
         cx.fillStyle = missed.has(k) ? '#ffb347' : col; cx.fillText(label, 64, 34);
         const tex = new THREE.CanvasTexture(cv);
+        tex.colorSpace = THREE.SRGBColorSpace;   // canvas pixels are sRGB, like the ring colors
         const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true, sizeAttenuation: false }));
         // A fixed size on screen, drawn over everything.
         sp.scale.set(0.064, 0.032, 1); sp.position.set(a.x, a.y, top + 2.5); sp.renderOrder = 10;
